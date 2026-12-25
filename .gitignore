@@ -1,0 +1,17 @@
+node_modules/
+.env
+.env.*
+!.env.example
+*.log
+data/
+coverage/
+
+# Local community drafts and mockups
+/HANDOFF.md
+/docs/Duskbell-Game-Design-v1.md
+/docs/Duskbell-Game-Design-v1.pdf
+/docs/Duskbell-Friends-Preview-v1.pdf
+/docs/art-direction.md
+/docs/decisions.md
+/docs/local-setup.md
+/docs/mockups/
