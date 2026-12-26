@@ -36,12 +36,17 @@ function sample(seed, period, stream) {
   return ((n ^ (n >>> 16)) >>> 0) / 4294967296;
 }
 
-function batch(seed, slot, last) {
-  const day = Math.floor(slot / 6);
+function weeklyDemand(seed, day) {
   const week = Math.floor((day - 4) / 7); // Monday
   const subject = keys[Math.floor(sample(seed, week, 0) * keys.length)];
   const direction = sample(seed, week, 1) < 0.5 ? -1 : 1;
   const rumor = direction * (sample(seed, week, 2) < 0.68 ? 1 : -1);
+  return { week, subject, direction, headline: contracts[subject][rumor > 0 ? 3 : 4] };
+}
+
+function batch(seed, slot, last) {
+  const day = Math.floor(slot / 6);
+  const { week, subject, direction, headline } = weeklyDemand(seed, day);
   const prices = {};
   keys.forEach((key, i) => {
     const [, base, volatility] = contracts[key];
@@ -53,7 +58,7 @@ function batch(seed, slot, last) {
     const value = old + (target - old) * 0.09 + base * (weather + movement);
     prices[key] = last ? Math.max(1, Math.round(value)) : base;
   });
-  return { prices, subject, headline: contracts[subject][rumor > 0 ? 3 : 4] };
+  return { prices, subject, headline };
 }
 
 export function openExchange(db) {
@@ -83,8 +88,13 @@ export function openExchange(db) {
         slot: row.slot, date: dateOf(Math.floor(row.slot / 6)), time: hourLabel(hours[row.slot % 6]),
         ...JSON.parse(row.board)
       }));
+      // The public headline is from the persisted quote. Only the investigation
+      // handler uses the underlying demand, and only for the published week.
+      const { week, direction } = weeklyDemand(rows[0].seed, Math.floor(slot / 6));
+      const issue = { id: dateOf(week * 7 + 4), subject: history[0].subject,
+        headline: history[0].headline, demand: direction > 0 ? 'high' : 'low' };
       if (own) db.exec('COMMIT');
-      return { ...history[0], open: slot % 6 !== 5, history };
+      return { ...history[0], open: slot % 6 !== 5, history, issue };
     } catch (error) {
       if (own) db.exec('ROLLBACK');
       throw error;

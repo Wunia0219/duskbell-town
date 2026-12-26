@@ -5,6 +5,7 @@ import {
 import { dailyLifeActions, lifeJobs, lifeProducts, lifeState, masteryLimit } from './life.js';
 import { isMarketSale } from './market.js';
 import { exchangeScene } from './exchange.js';
+import { newsScene } from './gazette.js';
 import { breadHealing, guardHealth, guardTurn, maxHealth, salveHealing } from './red-heart.js';
 import { crownClueResearch, crownResearch, nextRedHeartAct, redHeartActs,
   redHeartResearchCap } from './red-heart-story.js';
@@ -278,6 +279,20 @@ export function renderCard(player, state, page = 'home', history = [], preview) 
     if (scene.choices.length) components.push(row(...scene.choices.map(([action, label, disabled]) =>
       ({ ...button(action, label), disabled }))));
     components.push(row(...scene.actions.map(([action, label]) => secondary(action, label)), secondary('home', '回到城鎮')));
+  } else if (page === 'gazette' && inTown && state.issue) {
+    const scene = newsScene(profile, day, tariff, state.issue, state.selected, state.issuePage);
+    lines.push(...scene.lines);
+    if (scene.actions.length) components.push(row(...scene.actions.map(([action, label]) => button(action, label))));
+    if (Object.keys(scene.menu).length) {
+      components.push(select(`issues-${scene.index}`, `翻閱舊刊 · ${scene.index + 1}/${scene.pages}`, scene.menu));
+    }
+    const archive = [];
+    if (scene.index > 0) archive.push(secondary(`issues-${scene.index - 1}`, '較新的舊刊'));
+    if (scene.index + 1 < scene.pages) archive.push(secondary(`issues-${scene.index + 1}`, '更早的舊刊'));
+    if (scene.past) archive.push(secondary('gazette', '回本期週報'));
+    if (archive.length) components.push(row(...archive));
+    components.push(row(secondary(`quotes-${scene.subject}`, '看最新行情'), secondary('life', '去生活'),
+      secondary('residents', '居民與案件'), secondary('home', '回到城鎮')));
   } else if (page === 'exchange' && inTown && state.board) {
     const scene = exchangeScene(state.board, preview, profile, state.pending);
     lines.push(...scene.lines);
@@ -292,7 +307,7 @@ export function renderCard(player, state, page = 'home', history = [], preview) 
       ? secondary('honey', '重讀劇院貨單') : secondary('honey-cargo', '翻船運簿 · 免費'));
     if (extras.length) components.push(row(...extras));
     if (!scene.confirm) components.push(row(button('exchange', preview ? '回報價表' : '更新行情'),
-      secondary('market', '回市集'), secondary('home', '回到城鎮')));
+      secondary('gazette', '本週傳聞'), secondary('market', '回市集'), secondary('home', '回到城鎮')));
   } else if (page === 'market' && inTown) {
     lines.push('### 啵啵的雜貨店', `黑麥麵包 ${prices.bread} 銀／份　｜　火把 ${prices.torch} 銀／份`,
       `普通材料收購 ${quote.material} 銀／份　｜　台灣時間每日 05:00 更新`,
@@ -335,7 +350,8 @@ export function renderCard(player, state, page = 'home', history = [], preview) 
         ...button(`life-${id}`, job.label), disabled: Boolean(job.input && !life.stock[job.input])
       }))));
     }
-    components.push(row(button('notes', '生活手記'), secondary('market', '去市集'), secondary('home', '回到城鎮')));
+    components.push(row(button('notes', '生活手記'), secondary('gazette', '本週傳聞'),
+      secondary('market', '去市集'), secondary('home', '回到城鎮')));
   } else if (page === 'produce' && inTown) {
     const { stock } = lifeState(profile, day);
     lines.push('### 啵啵收購生活產物', '-# 台灣時間每日 05:00 更新');
@@ -369,7 +385,7 @@ export function renderCard(player, state, page = 'home', history = [], preview) 
     art.scene = 'theater';
     lines.push(...scene.lines);
     for (const [action, label] of scene.actions) components.push(row(button(action, label)));
-    components.push(row(secondary('notes', '生活手記'), secondary('theater', '愚者之夜'), secondary('frog-quotes', '王冠蛙行情')));
+    components.push(row(secondary('notes', '生活手記'), secondary('theater', '愚者之夜'), secondary('quotes-frog', '王冠蛙行情')));
     components.push(row(secondary('residents', '居民與案件'), secondary('home', '回到城鎮')));
   } else if (inTown && page.startsWith('street-') && Object.hasOwn(districts, page.split('-')[1])) {
     const [, key, selected] = page.split('-');
@@ -391,7 +407,8 @@ export function renderCard(player, state, page = 'home', history = [], preview) 
     const cases = Number(Boolean(profile.purseCase?.closedDay)) + Number(Boolean(profile.honey?.closed));
     lines.push(`**城鎮奇遇**　${walks.count + cases}/30　·　${walks.available ? walks.available + ' 處有新故事' : '散步紀錄可重讀'}`);
     if (scene.actions.length) components.push(row(...scene.actions.map(([action, label]) => button(action, label))));
-    components.push(row(secondary('honey', '王冠上的蜂蜜'), secondary('street-bell', '到鎮上散步')));
+    components.push(row(secondary('honey', '王冠上的蜂蜜'), secondary('gazette', '本週傳聞'),
+      secondary('street-bell', '到鎮上散步')));
     components.push(row(secondary('home', '回到城鎮')));
   } else if (inTown && (page === 'theater' || page.startsWith('playbill-'))) {
     const scene = theaterScene(profile, day, page.slice('playbill-'.length));

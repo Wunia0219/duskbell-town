@@ -18,6 +18,10 @@ const text = content => ({ type: Type.TextDisplay, content });
 const rule = () => ({ type: Type.Separator, divider: true, spacing: 1 });
 
 export function frameTheme(page, profile, adventure) {
+  if (!adventure && profile?.stage === 'complete') {
+    if (page === 'gazette') return { suit: '✧', color: 0x779f94, subtitle: '暮鐘鎮週報　·　街坊與商會' };
+    if (page === 'exchange') return { suit: '⚖', color: 0xbb945d, subtitle: '暮鐘鎮市集　·　魔物契約' };
+  }
   if (!adventure && profile?.stage === 'complete' && page.startsWith('street-') && Object.hasOwn(streets, page.split('-')[1])) {
     const [suit, color] = streets[page.split('-')[1]];
     return { suit, color, subtitle: '暮鐘鎮　·　街坊見聞' };

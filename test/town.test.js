@@ -10,6 +10,8 @@ import { alternateEndings, branches } from '../src/alternate-endings.js';
 import { discoveries } from '../src/investigation.js';
 import { companions } from '../src/companion-stories.js';
 import { notes, answerNote, fieldScene } from '../src/field-notes.js';
+import { reports } from '../src/gazette-stories.js';
+import { contracts } from '../src/exchange.js';
 import { renderCard } from '../src/town-card.js';
 import { respond, readScope, checkIdentity, town } from '../src/town.js';
 
@@ -225,6 +227,88 @@ function completeTutorial(game, player = '42') {
     game.apply(player, game.read(player).version, action, value);
   }
 }
+
+test('Monday restores investigation credits at five, publishes at eight and preserves a private pending story', async t => {
+  const directory = mkdtempSync(join(tmpdir(), 'news-'));
+  const file = join(directory, 'test.sqlite');
+  let now = Date.parse('2026-12-28T04:59:59.999+08:00');
+  let game = openGame(file, () => now);
+  t.after(() => {
+    game.close();
+    rmSync(directory, { recursive: true });
+  });
+  for (const id of ['42', '84']) completeTutorial(game, id);
+  const read = () => game.read('42');
+  const other = { id: '84' };
+  const interact = event => respond(event, app, scope, game);
+  const controls = card => card.components.flatMap(row => row.components);
+  const click = (card, label, user = input.user) => ({ ...button, user, customId: controls(card).find(c => c.label === label).custom_id });
+  const press = (card, label, user) => interact(click(card, label, user));
+  const visit = async (via, user = input.user) => press(await press(await interact({ ...input, user }), via, user), '本週傳聞', user);
+  const before = read();
+  const old = game.exchange().issue;
+  assert.equal(old.id, '2026-12-21');
+  const story = reports[old.subject];
+  const first = await visit('居民與案件');
+  const second = await visit('生活', other);
+  assert.equal(first.content, second.content);
+  assert.ok(first.content.includes(old.headline));
+  assert.deepEqual(read(), before);
+  const witness = click(first, `${story.witness} · 查證 1 次`);
+  const stale = click(second, `${story.proof} · 查證 1 次`, other);
+  assert.equal(await interact({ ...witness, user: other }), undefined);
+  const holding = await interact(witness);
+  assert.match(holding.content, /查證剩 1\/2 次.*交差剩 0\/1/);
+  assert.ok(holding.content.includes(story.testimony));
+  assert.match((await interact(witness)).content, /已處理/);
+  game.close();
+  now++;
+  game = openGame(file, () => now);
+  const morning = await visit('生活');
+  assert.deepEqual(game.exchange().issue, old);
+  assert.ok(morning.content.includes(story.testimony));
+  assert.match(morning.content, /查證剩 2\/2 次.*交差剩 1\/1/);
+  now += 3 * 3_600_000 - 1;
+  assert.deepEqual(game.exchange().issue, old);
+  now++;
+  const board = game.exchange();
+  assert.equal(board.issue.id, '2026-12-28');
+  const changed = await interact(stale);
+  assert.match(changed.content, /已經換刊/);
+  assert.equal(game.read('84').profile.investigations, undefined);
+  const fresh = await visit('居民與案件');
+  assert.ok(fresh.content.includes(board.headline));
+  const quotes = await press(fresh, '看最新行情');
+  assert.ok(quotes.content.includes(`${contracts[board.subject][0]}　${board.prices[board.subject]} 銀／份`));
+  assert.equal((await press(quotes, '本週傳聞')).content, fresh.content);
+  const menu = controls(fresh).find(c => c.options);
+  const open = { ...input, isChatInputCommand: () => false, isStringSelectMenu: () => true,
+    customId: menu.custom_id, values: [old.id] };
+  assert.equal(await interact({ ...open, user: other }), undefined);
+  for (const values of [[], ['constructor'], ['2027-01-04'], [old.id, old.id]]) {
+    assert.equal(await interact({ ...open, values }), undefined);
+  }
+  const archived = await interact(open);
+  assert.ok(archived.content.includes(story.testimony));
+  const ready = await press(archived, `${story.proof} · 查證 1 次`);
+  assert.ok(ready.content.includes(story[old.demand][1]));
+  const submit = click(ready, '貼上街坊布告欄');
+  const published = await interact(submit);
+  assert.ok(published.content.includes(story.press));
+  const done = read();
+  assert.equal(done.profile.balance, before.profile.balance + 30);
+  assert.deepEqual(done.profile.standing, { press: 1 });
+  assert.match((await interact(submit)).content, /已處理/);
+  assert.match((await press(ready, '送到商會櫃檯')).content, /進度已更新/);
+  assert.deepEqual(read(), done);
+  const next = await press(published, '回本期週報');
+  assert.match(next.content, /查證剩 1\/2 次.*交差剩 0\/1/);
+  assert.ok(game.apply('42', read().version, 'honey-boat').receipt);
+  assert.match(game.apply('42', read().version, `news-proof-${board.issue.id}`).notice, /額度已用完/);
+  assert.equal(read().profile.issues[board.issue.id], undefined);
+  assert.equal(game.read('84').profile.issues, undefined);
+  assert.deepEqual(game.exchange(), board);
+});
 
 test('the private exchange shows one shared board without changing either save', async t => {
   const directory = mkdtempSync(join(tmpdir(), 'exchange-'));

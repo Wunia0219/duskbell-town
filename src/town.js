@@ -15,6 +15,7 @@ import { unlockedNotes } from './field-notes.js';
 import { activeExpedition, avatars } from './first-night.js';
 import { isMarketSale } from './market.js';
 import { contracts, orderPattern, reminderPattern } from './exchange.js';
+import { newsAction } from './gazette.js';
 import { cardPrefix, renderCard } from './town-card.js';
 
 export function readScope(env) {
@@ -101,9 +102,24 @@ export async function respond(interaction, appId, { guildId, channelId }, game) 
 
   let action = cardAction;
   let value = cardDay;
+  const news = newsAction.exec(action);
+  const archive = /^issues-(\d{1,4})$/.exec(action);
+  if ((interaction.isButton() && (action === 'gazette' || news || archive)) ||
+      (interaction.isStringSelectMenu() && archive)) {
+    const state = game.read(player);
+    if (state.profile?.stage !== 'complete' || activeExpedition(state.profile)) return;
+    const opening = interaction.isStringSelectMenu();
+    const selected = opening ? interaction.values[0] : news?.[2];
+    if (opening && (interaction.values.length !== 1 || !Object.hasOwn(state.profile.issues ?? {}, selected))) return;
+    await interaction.deferUpdate();
+    const result = news ? game.apply(player, version, action) : game.read(player);
+    return showCard(interaction, { ...result, issue: game.exchange().issue,
+      selected, issuePage: archive ? Number(archive[1]) : undefined }, 'gazette');
+  }
+  const quoteLink = /^quotes-([a-z]+)$/.exec(action);
   const trade = orderPattern.exec(action);
   const reminder = reminderPattern.exec(action);
-  if ((interaction.isButton() && (action === 'exchange' || action === 'frog-quotes' || trade || reminder)) ||
+  if ((interaction.isButton() && (action === 'exchange' || quoteLink || trade || reminder)) ||
       (interaction.isStringSelectMenu() && ['contract', 'order'].includes(action))) {
     const state = game.read(player);
     if (state.profile?.stage !== 'complete' || activeExpedition(state.profile)) return;
@@ -111,7 +127,7 @@ export async function respond(interaction, appId, { guildId, channelId }, game) 
     if (selecting && interaction.values.length !== 1) return;
     const pending = action === 'order' ? interaction.values[0] : undefined;
     const order = action === 'order' ? orderPattern.exec(pending) : trade;
-    const key = action === 'contract' ? interaction.values[0] : action === 'frog-quotes' ? 'frog' : reminder?.[2] ?? order?.[1];
+    const key = action === 'contract' ? interaction.values[0] : quoteLink?.[1] ?? reminder?.[2] ?? order?.[1];
     if (action !== 'exchange' && !Object.hasOwn(contracts, key)) return;
     await interaction.deferUpdate();
     const result = trade || reminder ? game.apply(player, version, action) : game.read(player);

@@ -15,8 +15,11 @@ import { advanceHoney } from './honey.js';
 import { chooseWalk } from './town-walks.js';
 import { chooseEncounter } from './encounters.js';
 import { openExchange, orderDetails, setReminder } from './exchange.js';
+import { advanceNews } from './gazette.js';
 
-function advanceGame({ profile, day, quote, tariff }, action, value, random) {
+function advanceGame({ profile, day, quote, tariff }, action, value, random, board) {
+  if (action.startsWith('trade-')) return orderDetails(profile, board(), action);
+  if (action.startsWith('news-')) return advanceNews(profile, action, day, tariff, board().issue);
   if (action.startsWith('cottage-')) return setReminder(profile, action);
   if (action.startsWith('trail-') || action.startsWith('recall-')) return chooseEncounter(profile, action);
   if (action.startsWith('walk-')) return chooseWalk(profile, action);
@@ -118,9 +121,7 @@ export function openGame(filename, now = Date.now, random = Math.random) {
       if (previous) {
         result = { ...state, receipt: previous, notice: '這個動作已處理。' };
       } else if (expectedVersion === state.version) {
-        const next = action.startsWith('trade-')
-          ? orderDetails(state.profile, readBoard(timestamp), action)
-          : advanceGame(state, action, value, random);
+        const next = advanceGame(state, action, value, random, () => readBoard(timestamp));
         if (next?.profile) {
           const version = state.version + 1;
           save.run(player, version, JSON.stringify(next.profile));
