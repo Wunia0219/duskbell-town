@@ -20,6 +20,7 @@ import { fieldScene, unlockedNotes } from './field-notes.js';
 import { album, crownTrips, wishLine } from './relics.js';
 import { itinerary, visitPage } from './itinerary.js';
 import { achievementPage, chapters } from './achievements.js';
+import { frameTheme } from './card-frame.js';
 
 export const cardPrefix = 'duskbell:v2:';
 
@@ -45,7 +46,7 @@ function expeditionScene(profile, day, page, tariff) {
     if (!key) return null;
     const court = courts[key];
     const room = roomFor({ court: key, act: nextRedHeartAct(courtProgress(profile, key).research) });
-    const lines = [`### ${key === 'heart' ? '再探' : '探索'}${court.suit}王陵`, `目的地　${court.name} · ${room.room}`,
+    const lines = [`### ${key === 'heart' ? '再探' : '探索'}${court.suit}王陵 · ${room.room}`,
       `可迎戰${court.guard}，或找出通行線索。成功探索會推進${court.suit}研究。`,
       `確認出發會花 ${tariff.entry} 銀與今日 1 趟。倒下或撤退會結束本趟。`];
     lines.push(wishLine(profile, key, day));
@@ -69,7 +70,7 @@ function expeditionScene(profile, day, page, tariff) {
 
   const room = roomFor(expedition);
   const court = courts[expedition.court ?? 'heart'];
-  const lines = [`### 繼續探索 · ${room.room}`, `出發日 ${expedition.day}　｜　此趟已付入陵費`];
+  const lines = [`-# 出發日 ${expedition.day}　·　此趟已付入陵費`];
   if (profile.companion) lines.push(`同行　${companions[profile.companion].name}`);
   switch (expedition.phase) {
     case 'approach':
@@ -83,7 +84,7 @@ function expeditionScene(profile, day, page, tariff) {
         if (expedition.bonuses?.negotiate) actions.push(['heart-negotiate', '向守衛打聽通行方法']);
         return { lines, expedition, actions };
       }
-      lines.push(room.search, room.clue);
+      lines.push(room.search, `> **線索**　${room.clue}`);
       if (expedition.negotiated) lines.push(`**守衛指的路**　${room.bypass}`);
       else if (expedition.bonuses?.hint) lines.push(`**觀察筆記**　你劃掉了「${room.decoy}」，這和線索對不上。`);
       const answers = [['heart-door', room.bypass], ['heart-wrong', room.decoy]];
@@ -523,5 +524,6 @@ export function renderCard(player, state, page = 'home', history = [], preview) 
   }
 
   if (receipt) lines.push(`-# ${receiptLine(receipt)}`);
-  return { content: lines.join('\n'), components, art, allowedMentions: { parse: [] } };
+  const frame = frameTheme(page, profile, adventure);
+  return { content: lines.join('\n'), components, art, frame, allowedMentions: { parse: [] } };
 }

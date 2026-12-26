@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { existsSync, mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { Collection, MessageFlags, Routes } from 'discord.js';
+import { Collection, ComponentType as Type, ContainerBuilder, MessageFlags, Routes } from 'discord.js';
 import { openGame } from '../src/store.js';
 import { courts, courtProgress } from '../src/courts.js';
 import { alternateEndings, branches } from '../src/alternate-endings.js';
@@ -29,6 +29,26 @@ test('missing or malformed scope fails closed', () => {
   assert.throws(() => readScope({ DUSKBELL_CHANNEL_ID: channelId }));
 });
 
+// Read the visible content from the same components that Discord receives.
+function readFrame(data) {
+  assert.equal(data.flags, MessageFlags.IsComponentsV2);
+  assert.ok(!data.content && !data.embeds?.length);
+  assert.equal(data.components.length, 1);
+  const [frame] = data.components;
+  assert.equal(frame.type, Type.Container);
+  new ContainerBuilder(frame).toJSON();
+  const parts = frame.components;
+  const content = parts.flatMap(part => part.type === Type.Section ? part.components : [part])
+    .filter(part => part.type === Type.TextDisplay).map(part => part.content).join('\n');
+  const components = parts.filter(part => part.type === Type.ActionRow);
+  const image = parts.find(part => part.type === Type.MediaGallery)?.items[0].media;
+  const thumbnail = parts.find(part => part.type === Type.Section)?.accessory.media;
+  assert.ok(content.length > 0 && content.length <= 4000);
+  assert.ok(parts.length <= 10);
+  assert.ok(components.every(row => row.components.length <= 5));
+  return { ...data, components, content, image, thumbnail, frame };
+}
+
 const input = {
   guildId, channelId, applicationId: app, commandName: '城鎮', user: { id: '42' },
   isChatInputCommand: () => true, isButton: () => false,
@@ -36,7 +56,7 @@ const input = {
   showModal: data => data.toJSON(),
   async deferReply({ flags }) { this.replyFlags = flags; },
   deferUpdate: async () => {},
-  editReply(data) { return this.isChatInputCommand() ? { ...data, flags: this.replyFlags } : data; }
+  editReply(data) { return { ...readFrame(data), flags: this.replyFlags }; }
 };
 const button = { ...input, isChatInputCommand: () => false, isButton: () => true,
   customId: 'duskbell:v2:42:0:open-name' };
@@ -75,7 +95,7 @@ test('six previews are read-only and only the confirmed portrait survives stale 
   const initial = game.read('42');
   const interact = event => respond(event, app, scope, game);
   const register = await interact(input);
-  if (localArt) assert.equal(register.embeds[0].image.url, 'attachment://prologue-v1.png');
+  if (localArt) assert.equal(register.image.url, 'attachment://prologue-v1.png');
   const menu = register.components[0].components[0];
   const expected = {
     cropped: 'short-hair', braid: 'single-braid', bob: 'shoulder-length',
@@ -92,7 +112,7 @@ test('six previews are read-only and only the confirmed portrait survives stale 
       assert.equal(card.files.length, 1);
       assert.equal(card.files[0].name, name);
       assert.equal(card.files[0].attachment.toString('ascii', 1, 4), 'PNG');
-      assert.equal(card.embeds[0].image.url, `attachment://${name}`);
+      assert.equal(card.image.url, `attachment://${name}`);
     }
     confirmations[value] = { ...button, customId: card.components[1].components[0].custom_id };
     assert.deepEqual(game.read('42'), initial);
@@ -101,11 +121,11 @@ test('six previews are read-only and only the confirmed portrait survives stale 
   assert.equal(await interact({ ...confirmations.bob, user: { id: '84' } }), undefined);
   assert.equal(game.read('84').profile, null);
   const saved = await interact(confirmations.bob);
-  if (localArt) assert.equal(saved.embeds[0].thumbnail.url, 'attachment://traveler-shoulder-length-v1.png');
+  if (localArt) assert.equal(saved.thumbnail.url, 'attachment://traveler-shoulder-length-v1.png');
   assert.equal(game.read('42').profile.avatar, 'bob');
   for (const event of [confirmations.bob, confirmations.tied, { ...select, values: ['tied'] }, input]) {
     const reopened = await interact(event);
-    assert.deepEqual(reopened.embeds, saved.embeds);
+    assert.deepEqual(reopened.thumbnail, saved.thumbnail);
     assert.equal(game.read('42').version, initial.version + 1);
   }
 });
@@ -127,9 +147,9 @@ test('retains the current portrait, drops old scenes and retries a failed upload
   assert.equal(calls.length, 2);
   assert.deepEqual(calls[0].attachments, [{ id: '100' }]);
   assert.deepEqual(calls[0].files, []);
-  assert.deepEqual(calls[1].embeds, []);
+  assert.equal(readFrame(calls[1]).thumbnail, undefined);
   assert.deepEqual(calls[1].attachments, []);
-  assert.match(calls[1].content, /面具盒/);
+  assert.match(readFrame(calls[1]).content, /面具盒/);
   assert.equal(game.read('42').version, 2);
 });
 
@@ -144,7 +164,7 @@ test('one private card completes the tutorial and views receipts', async t => {
     values: [value], customId: buttons(card)[0].custom_id });
 
   let card = await interact(input);
-  if (localArt) assert.equal(card.embeds[0].image.url, 'attachment://duskbell-bell-tower-v2.png');
+  if (localArt) assert.equal(card.image.url, 'attachment://duskbell-bell-tower-v2.png');
   const modal = await press(card, '敲一下暮鐘');
   const submit = {
     ...button, customId: modal.custom_id, isButton: () => false, isModalSubmit: () => true,
@@ -164,10 +184,10 @@ test('one private card completes the tutorial and views receipts', async t => {
   card = await press(card, '確認創角並入住');
   assert.match(card.content, /150 銀/);
   card = await press(card, '請守鐘人作證');
-  if (localArt) assert.equal(card.embeds[0].image.url, 'attachment://red-heart-outer-corridor-v2.png');
+  if (localArt) assert.equal(card.image.url, 'attachment://red-heart-outer-corridor-v2.png');
   assert.match(card.content, /守鐘人說/);
   card = await press(card, '確認入陵 · 6 銀');
-  if (localArt) assert.equal(card.embeds[0].image.url, 'attachment://youran-first-meeting-v1.png');
+  if (localArt) assert.equal(card.image.url, 'attachment://youran-first-meeting-v1.png');
   assert.match(card.content, /144 銀/);
   assert.match((await interact(input)).content, /繼續探索/);
   card = await press(card, '轉動機關');
@@ -398,7 +418,7 @@ test('companion journal previews all eight, shares one daily interaction and res
     assert.equal(controls(card).some(c => c.label === story.invite), key === 'slime');
     if (localArt) {
       const name = `companion-${key}-v1.png`;
-      assert.equal(card.embeds[0].image.url, `attachment://${name}`);
+      assert.equal(card.image.url, `attachment://${name}`);
       assert.ok(card.files.find(f => f.name === name).description.includes(story.name));
     }
   }
@@ -480,7 +500,7 @@ test('private theatre survives pauses, restart, a 05:00 change of cast and a sec
   const press = (card, label) => interact(event(card, label));
   const open = async () => press(await interact(input), '愚者之夜');
   const first = await open();
-  if (localArt) assert.equal(first.embeds[0].image.url, 'attachment://theater-v1.png');
+  if (localArt) assert.equal(first.image.url, 'attachment://theater-v1.png');
   assert.match(first.content, /週六場/);
   assert.doesNotMatch(first.content, /呱呱/);
   const seated = await press(first, '入席');
@@ -861,8 +881,8 @@ test('two travelers keep their cards, saved progress, receipts and all daily all
   game = openGame(filename, () => now);
   assert.deepEqual([game.read(first).profile, game.read(second).profile], profiles);
   if (localArt) {
-    assert.equal((await interact(first)).embeds[0].thumbnail.url, 'attachment://traveler-single-braid-v1.png');
-    assert.equal((await interact(second)).embeds[0].thumbnail.url, 'attachment://traveler-tied-hair-v1.png');
+    assert.equal((await interact(first)).thumbnail.url, 'attachment://traveler-single-braid-v1.png');
+    assert.equal((await interact(second)).thumbnail.url, 'attachment://traveler-tied-hair-v1.png');
   }
   caseA = await press(first, await interact(first), '繼續查案');
   caseA = await press(first, caseA, '歸還錢袋並交差 · +30 銀');
@@ -890,7 +910,7 @@ test('tutorial and first club visit spend both trips and leave the other courts 
   const entry = apply('heart-enter-club');
   assert.equal(entry.profile.trips.count, 2);
   const card = await respond(input, app, scope, game);
-  if (localArt) assert.equal(card.embeds[0].image.url, 'attachment://club-sky-river-v1.png');
+  if (localArt) assert.equal(card.image.url, 'attachment://club-sky-river-v1.png');
   apply('heart-investigate');
   apply('heart-observe');
   const victory = apply('heart-door');
@@ -992,8 +1012,8 @@ test('four courts keep separate books and unlock the finale before the 32nd memo
     const retry = await press(clue, court.acts[0].decoy);
     if (localArt) {
       for (const card of [preview, arrived, search, clue, retry]) {
-        assert.equal(card.embeds[0].image.url, `attachment://${scenes[key]}`);
-        assert.equal(card.embeds[0].thumbnail.url, 'attachment://traveler-single-braid-v1.png');
+        assert.equal(card.image.url, `attachment://${scenes[key]}`);
+        assert.equal(card.thumbnail.url, 'attachment://traveler-single-braid-v1.png');
       }
     }
     const response = discoveries[court.acts[0].room];
@@ -1021,7 +1041,7 @@ test('four courts keep separate books and unlock the finale before the 32nd memo
         assert.ok(discovery.content.includes(court.crownNote));
         if (localArt) {
           const file = key === 'heart' ? 'red-heart' : key;
-          assert.equal(discovery.embeds[0].image.url, `attachment://${file}-crown-v1.png`);
+          assert.equal(discovery.image.url, `attachment://${file}-crown-v1.png`);
         }
       }
     }
@@ -1036,7 +1056,7 @@ test('four courts keep separate books and unlock the finale before the 32nd memo
       assert.doesNotMatch(shelf.content, /裝訂成/);
       const ending = await press(shelf, '閱讀終章');
       assert.match(ending.content, /四座空棺/);
-      if (localArt) assert.equal(ending.embeds[0].image.url, 'attachment://finale-v1.png');
+      if (localArt) assert.equal(ending.image.url, 'attachment://finale-v1.png');
       const version = read().version;
       await press(shelf, '閱讀終章');
       assert.equal(read().version, version);
@@ -1045,7 +1065,7 @@ test('four courts keep separate books and unlock the finale before the 32nd memo
     assert.ok(book.content.includes(court.greeting));
     if (localArt) {
       const version = key === 'spade' ? 'v2' : 'v1';
-      assert.equal(book.embeds[0].image.url, `attachment://${court.portrait}-first-meeting-${version}.png`);
+      assert.equal(book.image.url, `attachment://${court.portrait}-first-meeting-${version}.png`);
       if (key === 'spade') {
         assert.match(book.content, /紅玫瑰/);
         assert.match(book.files.find(file => file.name.startsWith('selo-')).description, /紅玫瑰/);
@@ -1055,7 +1075,7 @@ test('four courts keep separate books and unlock the finale before the 32nd memo
       book = await press(book, `閱讀第 ${index + 1} 幕 · ${chapter.title}`);
       assert.ok(book.content.includes(chapter.memory[0]));
       if (localArt && index === 3) {
-        assert.equal(book.embeds[0].image.url, `attachment://${court.portrait}-fourth-act-v1.png`);
+        assert.equal(book.image.url, `attachment://${court.portrait}-fourth-act-v1.png`);
         if (key === 'spade') assert.match(book.files.find(f => f.name.startsWith('selo-')).description, /紅玫瑰/);
       }
     }
@@ -1093,7 +1113,7 @@ test('four courts keep separate books and unlock the finale before the 32nd memo
     assert.ok(controls(album).find(item => item.label === `${court.suit}王冠`).disabled);
     if (localArt) {
       const file = key === 'heart' ? 'red-heart' : key;
-      assert.equal(album.embeds[0].image.url, `attachment://${file}-crown-v1.png`);
+      assert.equal(album.image.url, `attachment://${file}-crown-v1.png`);
     }
     assert.equal(read().version, beforeAlbum);
   }
@@ -1101,7 +1121,7 @@ test('four courts keep separate books and unlock the finale before the 32nd memo
   const invitation = await hub();
   const dinner = await press(invitation, '赴四人的晚宴');
   assert.match(dinner.content, /第五張椅子/);
-  if (localArt) assert.equal(dinner.embeds[0].image.url, 'attachment://dinner-v1.png');
+  if (localArt) assert.equal(dinner.image.url, 'attachment://dinner-v1.png');
   const afterDinner = read().version;
   await press(invitation, '赴四人的晚宴');
   assert.match((await press(await hub(), '重讀晚宴')).content, /第五張椅子/);

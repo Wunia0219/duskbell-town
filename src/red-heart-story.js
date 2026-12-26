@@ -5,7 +5,7 @@ export const crownResearch = crownClueResearch + 5;
 export const redHeartActs = [
   {
     title: '地下工坊', threshold: 3, room: '紅心工坊',
-    approach: '沿著拓印上的記號再往裡走，你回到擺著銀兔的外廊。發條守衛堵在工坊門口，每走第三步，右臂就會停一下。牆邊有塊鬆動的銘牌。',
+    approach: '銀兔還蹲在老地方。工坊門前，發條守衛來回踱步。\n每走三步，牠的右臂就停一下。牆上的銘牌也跟著輕輕一顫。',
     search: '銘牌畫著三格齒輪。最後一格的齒輪下面，有道細得像裂縫的門。',
     clue: '守衛右臂停下時，維修門的門閂也會鬆開。你可以等第三聲喀噠響起再推門。',
     bypass: '等第三聲喀噠，推開維修門', decoy: '趁它剛抬手就推門',

@@ -2,6 +2,7 @@ import {
   LabelBuilder, MessageFlags, ModalBuilder, SlashCommandBuilder, TextInputBuilder, TextInputStyle
 } from 'discord.js';
 import { cardArt } from './card-art.js';
+import { framedReply } from './card-frame.js';
 import { courts } from './courts.js';
 import { companions } from './companion-stories.js';
 import { isPetTalk } from './companions.js';
@@ -62,12 +63,13 @@ function nameModal(customId) {
 async function showCard(interaction, state, page, history, preview) {
   const { art, ...card } = renderCard(interaction.user.id, state, page, history, preview);
   const images = await cardArt(art, interaction.message?.attachments);
+  const legacy = Boolean(interaction.message?.content || interaction.message?.embeds?.length);
   try {
-    return await interaction.editReply({ ...card, ...images });
+    return await interaction.editReply(framedReply(card, images, legacy));
   } catch (error) {
     // The game action has already been recorded. Retry only the display.
-    if (!images.embeds.length || ![40005, 50013, 50035].includes(error.code)) throw error;
-    return interaction.editReply({ ...card, embeds: [], attachments: [] });
+    if (!(images.image || images.thumbnail) || ![40005, 50013, 50035].includes(error.code)) throw error;
+    return interaction.editReply(framedReply(card, {}, legacy));
   }
 }
 

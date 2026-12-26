@@ -45,7 +45,7 @@ const scenes = {
 export async function cardArt({ avatar, preview, scene }, previous) {
   const files = [];
   const attachments = [];
-  const embed = {};
+  const media = {};
 
   async function attach(name, description) {
     const existing = previous?.find(file => file.name === name);
@@ -60,18 +60,16 @@ export async function cardArt({ avatar, preview, scene }, previous) {
         return;
       }
     }
-    return { url: `attachment://${name}` };
+    return { url: `attachment://${name}`, description };
   }
 
   if (Object.hasOwn(portraits, avatar)) {
     const portrait = await attach(portraits[avatar], `旅人頭像 · ${avatars[avatar]}`);
     if (portrait) {
-      if (preview) embed.image = portrait;
-      else embed.thumbnail = portrait;
-      embed.title = `${preview ? '預覽' : '旅人名冊'} · ${avatars[avatar]}`;
+      if (preview) media.image = portrait;
+      else media.thumbnail = portrait;
     }
   }
-  if (scene) embed.image = await attach(...scenes[scene]);
-  const embeds = embed.thumbnail || embed.image ? [{ ...embed, color: 0xb59566 }] : [];
-  return { embeds, files, attachments };
+  if (scene) media.image = await attach(...scenes[scene]);
+  return { ...media, files, attachments };
 }
