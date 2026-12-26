@@ -12,8 +12,9 @@ import { districts } from './street-stories.js';
 import { streetScene } from './town-walks.js';
 import { encounters } from './encounters.js';
 import { unlockedNotes } from './field-notes.js';
-import { avatars } from './first-night.js';
+import { activeExpedition, avatars } from './first-night.js';
 import { isMarketSale } from './market.js';
+import { contracts } from './exchange.js';
 import { cardPrefix, renderCard } from './town-card.js';
 
 export function readScope(env) {
@@ -100,6 +101,15 @@ export async function respond(interaction, appId, { guildId, channelId }, game) 
 
   let action = cardAction;
   let value = cardDay;
+  if ((interaction.isButton() && action === 'exchange') ||
+      (interaction.isStringSelectMenu() && action === 'contract')) {
+    const state = game.read(player);
+    if (state.profile?.stage !== 'complete' || activeExpedition(state.profile)) return;
+    const key = action === 'contract' ? interaction.values[0] : undefined;
+    if (action === 'contract' && (interaction.values.length !== 1 || !Object.hasOwn(contracts, key))) return;
+    await interaction.deferUpdate();
+    return showCard(interaction, { ...state, board: game.exchange() }, 'exchange', [], key);
+  }
   if (interaction.isButton()) {
     if (action === 'open-name') {
       const state = game.read(player);

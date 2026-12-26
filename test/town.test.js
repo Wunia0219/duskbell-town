@@ -226,6 +226,48 @@ function completeTutorial(game, player = '42') {
   }
 }
 
+test('the private exchange shows one shared board without changing either save', async t => {
+  const directory = mkdtempSync(join(tmpdir(), 'exchange-'));
+  const file = join(directory, 'test.sqlite');
+  let now = basePriceTime;
+  let game = openGame(file, () => now);
+  t.after(() => {
+    game.close();
+    rmSync(directory, { recursive: true });
+  });
+  const interact = event => respond(event, app, scope, game);
+  const controls = card => card.components.flatMap(row => row.components);
+  const visit = async id => {
+    const user = { id };
+    const press = (card, label) => interact({ ...button, user, customId: controls(card).find(c => c.label === label).custom_id });
+    const market = await press(await interact({ ...input, user }), '去市集');
+    return press(market, '金牙行情');
+  };
+  for (const id of ['42', '84']) completeTutorial(game, id);
+  const before = ['42', '84'].map(game.read);
+  const main = await visit('42');
+  assert.match(main.content, /金牙魔物交易所[\s\S]*11:00[\s\S]*14:00/);
+  assert.equal(main.content, (await visit('84')).content);
+  const menu = controls(main).find(c => c.options);
+  assert.equal(menu.options.length, 10);
+  const select = { ...input, isChatInputCommand: () => false, isStringSelectMenu: () => true,
+    customId: menu.custom_id, values: ['wolf'] };
+  assert.equal(await interact({ ...select, user: { id: '84' } }), undefined);
+  for (const values of [[], ['ghost', 'wolf'], ['constructor']]) {
+    assert.equal(await interact({ ...select, values }), undefined);
+  }
+  const detail = await interact(select);
+  assert.match(detail.content, /月影狼　180 銀／份[\s\S]*最近報價/);
+  const old = game.exchange();
+  game.close();
+  game = openGame(file, () => now);
+  assert.deepEqual(game.exchange(), old);
+  now += 11 * 3_600_000;
+  const close = await interact(select);
+  assert.match(close.content, /已收盤[\s\S]*23:00[\s\S]*08:00 開市/);
+  assert.deepEqual(['42', '84'].map(game.read), before);
+});
+
 test('title selection is private, idempotent and free across card and SQLite restarts', async t => {
   const directory = mkdtempSync(join(tmpdir(), 'titles-'));
   const file = join(directory, 'test.sqlite');

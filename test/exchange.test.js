@@ -1,0 +1,66 @@
+import assert from 'node:assert/strict';
+import { test } from 'node:test';
+import { DatabaseSync } from 'node:sqlite';
+import { contracts, exchangeScene, exchangeSlot, openExchange } from '../src/exchange.js';
+
+const monday = Date.parse('2026-12-28T08:00:00+08:00');
+const hour = 3_600_000;
+const day = 24 * hour;
+
+test('Taiwan market opens independently of 05:00, then publishes five quotes and a close', t => {
+  const db = new DatabaseSync(':memory:');
+  t.after(() => db.close());
+  const board = openExchange(db);
+  const previous = board(monday - 9 * hour);
+  assert.equal(previous.date, '2026-12-27');
+  assert.equal(previous.time, '23:00');
+  assert.equal(previous.open, false);
+  for (const time of [monday - 3 * hour - 1, monday - 3 * hour, monday - 1]) {
+    assert.deepEqual(board(time), previous);
+  }
+  for (let i = 0; i < 6; i++) {
+    const now = monday + i * 3 * hour;
+    const current = board(now);
+    assert.equal(board(now - 1).slot, current.slot - 1);
+    assert.equal(current.slot, previous.slot + i + 1);
+    assert.equal(current.open, i !== 5);
+    assert.equal(current.time, ['08:00', '11:00', '14:00', '17:00', '20:00', '23:00'][i]);
+    assert.deepEqual(board(now + hour), current);
+    assert.deepEqual(Object.keys(current.prices), Object.keys(contracts));
+    assert.equal(Object.keys(current.prices).length, 10);
+    for (const key of Object.keys(contracts)) {
+      const scene = exchangeScene(current, key);
+      assert.ok(scene.lines.join('\n').includes(contracts[key][0]));
+      assert.equal(Object.keys(scene.menu).length, 10);
+    }
+  }
+  assert.deepEqual(board(monday - 1), previous);
+  assert.equal(db.prepare('SELECT count(*) AS n FROM exchange_quotes').get().n, 7);
+});
+
+test('two years of shared prices survive catch-up and remain identical to sequential batches', t => {
+  const a = new DatabaseSync(':memory:');
+  const b = new DatabaseSync(':memory:');
+  t.after(() => { a.close(); b.close(); });
+  const steady = openExchange(a);
+  const catchUp = openExchange(b);
+  const first = steady(monday);
+  assert.deepEqual(Object.values(first.prices), [30, 45, 120, 180, 350, 65, 90, 500, 150, 20]);
+  const row = a.prepare('SELECT * FROM exchange_quotes').get();
+  b.prepare('INSERT INTO exchange_quotes VALUES (?, ?, ?, ?)').run(row.slot, row.model, row.seed, row.board);
+  const end = monday + 730 * day + 15 * hour;
+  const last = catchUp(end);
+  assert.equal(last.slot, exchangeSlot(end));
+  assert.equal(last.history.length, 6);
+  assert.equal(b.prepare('SELECT count(*) AS n FROM exchange_quotes').get().n, 4386);
+  for (let time = monday; time <= end; time += day) {
+    const daily = steady(time + 15 * hour);
+    assert.deepEqual(daily, catchUp(time + 15 * hour));
+    for (const snapshot of daily.history) {
+      assert.equal(snapshot.headline, daily.headline);
+      assert.ok(Object.values(snapshot.prices).every(value => Number.isSafeInteger(value) && value > 0));
+    }
+  }
+  assert.deepEqual(steady(end), last);
+  assert.deepEqual(catchUp(monday), first);
+});

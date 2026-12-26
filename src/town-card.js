@@ -4,6 +4,7 @@ import {
 } from './first-night.js';
 import { dailyLifeActions, lifeJobs, lifeProducts, lifeState, masteryLimit } from './life.js';
 import { isMarketSale } from './market.js';
+import { exchangeScene } from './exchange.js';
 import { breadHealing, guardHealth, guardTurn, maxHealth, salveHealing } from './red-heart.js';
 import { crownClueResearch, crownResearch, nextRedHeartAct, redHeartActs,
   redHeartResearchCap } from './red-heart-story.js';
@@ -277,6 +278,12 @@ export function renderCard(player, state, page = 'home', history = [], preview) 
     if (scene.choices.length) components.push(row(...scene.choices.map(([action, label, disabled]) =>
       ({ ...button(action, label), disabled }))));
     components.push(row(...scene.actions.map(([action, label]) => secondary(action, label)), secondary('home', '回到城鎮')));
+  } else if (page === 'exchange' && inTown && state.board) {
+    const scene = exchangeScene(state.board, preview);
+    lines.push(...scene.lines);
+    components.push(select('contract', '選一種魔物，翻看最近的報價', scene.menu));
+    components.push(row(button('exchange', preview ? '回報價表' : '更新行情'),
+      secondary('market', '回市集'), secondary('home', '回到城鎮')));
   } else if (page === 'market' && inTown) {
     lines.push('### 啵啵的雜貨店', `黑麥麵包 ${prices.bread} 銀／份　｜　火把 ${prices.torch} 銀／份`,
       `普通材料收購 ${quote.material} 銀／份　｜　台灣時間每日 05:00 更新`,
@@ -289,7 +296,7 @@ export function renderCard(player, state, page = 'home', history = [], preview) 
         `全賣 ${profile.materials} 份 · +${profile.materials * quote.material} 銀`));
       components.push(row(...sales));
     }
-    components.push(row(secondary('honey', '劇院貨單')));
+    components.push(row(secondary('honey', '劇院貨單'), secondary('exchange', '金牙行情')));
     components.push(row(button('produce', '賣生活產物'), secondary('housing', '住宅'),
       secondary('home', '回到城鎮'), secondary('bag', '角色與背包')));
   } else if (inTown && (page === 'notes' || page.startsWith('notes-'))) {

@@ -14,6 +14,7 @@ import { wearTitle } from './achievements.js';
 import { advanceHoney } from './honey.js';
 import { chooseWalk } from './town-walks.js';
 import { chooseEncounter } from './encounters.js';
+import { openExchange } from './exchange.js';
 
 function advanceGame({ profile, day, quote, tariff }, action, value, random) {
   if (action.startsWith('trail-') || action.startsWith('recall-')) return chooseEncounter(profile, action);
@@ -66,6 +67,7 @@ export function openGame(filename, now = Date.now, random = Math.random) {
     CREATE INDEX IF NOT EXISTS receipts_progress ON receipts(player, action, day);
   `);
 
+  const readBoard = openExchange(db);
   const load = db.prepare('SELECT version, profile FROM saves WHERE player = ?');
   const save = db.prepare(`
     INSERT INTO saves (player, version, profile) VALUES (?, ?, ?)
@@ -133,5 +135,6 @@ export function openGame(filename, now = Date.now, random = Math.random) {
     }
   }
 
-  return { read, apply, receipts: player => silverReceipts.all(player), close: () => db.close() };
+  return { read, apply, exchange: () => readBoard(now()),
+    receipts: player => silverReceipts.all(player), close: () => db.close() };
 }
