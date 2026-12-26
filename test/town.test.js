@@ -206,6 +206,37 @@ function completeTutorial(game, player = '42') {
   }
 }
 
+test('title selection is private, idempotent and free across card and SQLite restarts', async t => {
+  const directory = mkdtempSync(join(tmpdir(), 'titles-'));
+  const file = join(directory, 'test.sqlite');
+  let game = openGame(file, () => basePriceTime);
+  t.after(() => {
+    game.close();
+    rmSync(directory, { recursive: true });
+  });
+  completeTutorial(game);
+  completeTutorial(game, '84');
+  const before = game.read('42');
+  const interact = event => respond(event, app, scope, game);
+  const controls = card => card.components.flatMap(row => row.components);
+  const click = (card, label) => interact({ ...button, customId: controls(card).find(item => item.label === label).custom_id });
+  const bag = await click(await interact(input), '角色與背包');
+  const card = await click(bag, '成就與稱號');
+  const choose = { ...input, isChatInputCommand: () => false, isStringSelectMenu: () => true,
+    customId: controls(card).find(item => item.options).custom_id, values: ['0'] };
+  assert.equal(await interact({ ...choose, user: { id: '84' } }), undefined);
+  assert.match((await interact(choose)).content, /佩戴中/);
+  assert.match((await interact(choose)).content, /已處理/);
+  game.close();
+  game = openGame(file, () => basePriceTime);
+  assert.match((await interact(input)).content, /〔鐘聲又響了〕/);
+  assert.deepEqual(game.read('42').profile, { ...before.profile, title: '鐘聲又響了' });
+  assert.deepEqual(game.read('84'), before);
+  const next = await click(card, '手藝');
+  await click(next, '收起稱號');
+  assert.doesNotMatch((await interact(input)).content, /〔鐘聲又響了〕/);
+});
+
 test('private wish cards retain two drops after reopening, rollover and replay without leaking between players', async t => {
   const directory = mkdtempSync(join(tmpdir(), 'relics-'));
   const filename = join(directory, 'test.sqlite');

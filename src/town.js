@@ -6,6 +6,7 @@ import { courts } from './courts.js';
 import { companions } from './companion-stories.js';
 import { isPetTalk } from './companions.js';
 import { attributes } from './character.js';
+import { chapters } from './achievements.js';
 import { unlockedNotes } from './field-notes.js';
 import { avatars } from './first-night.js';
 import { isMarketSale } from './market.js';
@@ -35,6 +36,7 @@ pages.add('friends');
 pages.add('theater');
 pages.add('character');
 pages.add('notes');
+for (const key of Object.keys(chapters)) pages.add(`marks-${key}`);
 for (const key of Object.keys(courts)) {
   pages.add(`crown-${key}`);
   pages.add(`album-${key}`);
@@ -117,7 +119,11 @@ export async function respond(interaction, appId, { guildId, channelId }, game) 
     } else if (!townActions.has(action) && !marketActions.has(action) &&
       !action?.startsWith('heart-') && !action?.startsWith('life-') && !action?.startsWith('case-') &&
       !action?.startsWith('story-') && !action?.startsWith('pet-') && !action?.startsWith('show-') &&
-      !action?.startsWith('build-') && !action?.startsWith('note-') && !/^house-upgrade-[2-5]$/.test(action)) return;
+      !action?.startsWith('build-') && !action?.startsWith('note-') && !/^title-[a-z]+-off$/.test(action) &&
+      !/^house-upgrade-[2-5]$/.test(action)) return;
+  } else if (interaction.isStringSelectMenu() && /^title-[a-z]+$/.test(action)) {
+    if (!Object.hasOwn(chapters, action.slice(6)) || interaction.values.length !== 1 || !/^[0-9]$/.test(interaction.values[0])) return;
+    action += `-${interaction.values[0]}`;
   } else if (interaction.isStringSelectMenu() && /^wish-(heart|club|spade|diamond)$/.test(action)) {
     if (interaction.values.length !== 1 || !/^([1-9]|1[0-9])$/.test(interaction.values[0])) return;
     action += `-${interaction.values[0]}`;
@@ -161,6 +167,7 @@ export async function respond(interaction, appId, { guildId, channelId }, game) 
   await interaction.deferUpdate();
   const result = game.apply(player, version, action, value);
   let page = 'home';
+  if (action.startsWith('title-') && Object.hasOwn(chapters, action.split('-')[1])) page = `marks-${action.split('-')[1]}`;
   if (action.startsWith('wish-')) page = `album-${action.split('-')[1]}`;
   if (marketActions.has(action)) page = 'market';
   if (action.startsWith('heart-enter') && !result.receipt) page = action === 'heart-enter' ? 'red-heart' : action.replace('heart-enter-', 'visit-');

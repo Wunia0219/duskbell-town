@@ -19,6 +19,7 @@ import { characterScene, expeditionBonuses, levelAt } from './character.js';
 import { fieldScene, unlockedNotes } from './field-notes.js';
 import { album, crownTrips, wishLine } from './relics.js';
 import { itinerary, visitPage } from './itinerary.js';
+import { achievementPage, chapters } from './achievements.js';
 
 export const cardPrefix = 'duskbell:v2:';
 
@@ -193,7 +194,8 @@ export function renderCard(player, state, page = 'home', history = [], preview) 
   const inTown = profile?.stage === 'complete' && !adventure?.expedition;
 
   if (profile?.balance !== undefined) {
-    lines.push(`**${escapeMarkdown(profile.name)}**　｜　${profile.balance} 銀`,
+    const title = profile.title ? `〔${profile.title}〕` : '';
+    lines.push(`${title}**${escapeMarkdown(profile.name)}**　｜　${profile.balance} 銀`,
       `-# 遊戲日 ${day}　·　王陵剩 ${dailyTrips - tripsUsed(profile, day)} 趟`);
   }
   if (notice) lines.push(notice);
@@ -218,8 +220,20 @@ export function renderCard(player, state, page = 'home', history = [], preview) 
       }
     }
     if (history.length) lines.push('### 近期銀幣收據', ...history.map(item => `${item.day} · ${receiptLine(item)}`));
-    if (inTown) components.push(row(button('character', '配點與裝備'), secondary('album-heart', '四陵收藏')));
+    if (inTown) components.push(row(button('character', '配點與裝備'), secondary('album-heart', '四陵收藏'),
+      secondary('marks-town', '成就與稱號')));
     components.push(row(secondary('home', adventure?.expedition ? '繼續探索' : '回到城鎮')));
+  } else if (inTown && page.startsWith('marks-') && Object.hasOwn(chapters, page.slice(6))) {
+    const key = page.slice(6);
+    const scene = achievementPage(profile, key);
+    lines.push(...scene.lines);
+    components.push(row(...Object.entries(chapters).map(([id, label]) => ({
+      ...secondary(`marks-${id}`, label), disabled: key === id
+    }))));
+    if (Object.keys(scene.choices).length) components.push(select(`title-${key}`, '佩戴這一頁的稱號', scene.choices));
+    const back = [secondary('bag', '角色與背包'), secondary('home', '回到城鎮')];
+    if (profile.title) back.unshift(secondary(`title-${key}-off`, '收起稱號'));
+    components.push(row(...back));
   } else if (inTown && /^album-(heart|club|spade|diamond)$/.test(page)) {
     const key = page.slice(6);
     const scene = album(profile, key, day);
