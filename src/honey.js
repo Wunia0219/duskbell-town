@@ -10,6 +10,9 @@ export function advanceHoney(profile, action, day, tariff) {
   if (profile?.stage !== 'complete' || activeExpedition(profile)) return null;
   const file = profile.honey ?? {};
   const record = (updates, label) => change({ ...profile, honey: { ...file, ...updates } }, label);
+  if (action === 'honey-cargo' && !file.cargo) {
+    return record({ cargo: day }, '抄下劇院那趟船的載運紀錄');
+  }
   if (action === 'honey-net') {
     if (file.net || profile.notes?.pot === undefined) return null;
     return record({ net: day }, '在釣魚手記裡畫下劇院的卸貨口');
@@ -33,8 +36,12 @@ export function honeyScene(profile, day, tariff) {
   const lines = ['### 王冠上的蜂蜜 · 劇院貨單',
     '啵啵把一張貨單推過來。「公主訂了一百隻王冠蛙，劇院卻只收到一隻。那九十九隻呢？」',
     `今日深入查證剩 ${left}/${dailyInvestigations} 次　｜　交差剩 ${available ? 1 : 0}/1 次`,
-    '-# 和錢袋案共用額度。早上 05:00 更新，已查到的線索會留下來。'];
+    '-# 各案共用額度。早上 05:00 更新，已查到的線索會留下來。'];
   const actions = [];
+  if (file.cargo) {
+    lines.push('**金牙船運簿**　活物那欄只寫了一隻王冠蛙。另一箱裝的是道具，交給了劇院的服裝師。',
+      file.slip ? '把原單攤在旁邊，兩筆貨終於都對上了。' : '船運簿沒寫道具有幾件。還得看過採購原單，才知道那個「一百」算的是什麼。');
+  } else if (!file.closed) lines.push('葛魯那兒有船運簿。從王冠蛙的行情頁就能翻閱，查這一頁不花額度。');
   if (file.net) lines.push('**釣魚手記**　蜂蜜罐掛上網的地方，正好就在劇院的卸貨口。岸邊還黏著一角金紙。');
   else if (profile.notes?.pot !== undefined) {
     lines.push('你記得那罐蜜。把手記攤開，也許能對上送貨的地點。');

@@ -14,9 +14,10 @@ import { wearTitle } from './achievements.js';
 import { advanceHoney } from './honey.js';
 import { chooseWalk } from './town-walks.js';
 import { chooseEncounter } from './encounters.js';
-import { openExchange, orderDetails } from './exchange.js';
+import { openExchange, orderDetails, setReminder } from './exchange.js';
 
 function advanceGame({ profile, day, quote, tariff }, action, value, random) {
+  if (action.startsWith('cottage-')) return setReminder(profile, action);
   if (action.startsWith('trail-') || action.startsWith('recall-')) return chooseEncounter(profile, action);
   if (action.startsWith('walk-')) return chooseWalk(profile, action);
   if (action.startsWith('wish-')) return switchWish(profile, action, day);

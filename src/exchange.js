@@ -93,6 +93,32 @@ export function openExchange(db) {
 }
 
 export const orderPattern = /^trade-([a-z]+)-(buy|sell)-([1-8])-(\d+)$/;
+export const reminderPattern = /^cottage-(mute|restore)-([a-z]+)$/;
+
+export function setReminder(profile, action) {
+  const match = reminderPattern.exec(action);
+  if (!match || !Object.hasOwn(contracts, match[2]) || profile?.stage !== 'complete' ||
+      activeExpedition(profile) || residence(profile).index !== 0) return;
+  const muted = match[1] === 'mute';
+  if (Boolean(profile.exchange?.muted) === muted) return;
+  return change({ ...profile, exchange: { ...profile.exchange, muted } },
+    muted ? '請葛魯先別提醒買房' : '請葛魯提醒你先存房款');
+}
+
+function proceeds(gross) {
+  return gross - Math.ceil(gross / 50);
+}
+
+// Each species is sold as a separate order, so round each fee before summing.
+export function portfolio(book, prices) {
+  let net = 0;
+  let cost = 0;
+  for (const [id, held] of Object.entries(book?.holdings ?? {})) {
+    net += proceeds(held.units * prices[id]);
+    cost += held.cost;
+  }
+  return { net, unrealized: net - cost };
+}
 
 export function orderDetails(profile, board, action) {
   const match = orderPattern.exec(action);
@@ -106,10 +132,10 @@ export function orderDetails(profile, board, action) {
   const price = board.prices[key];
   const gross = count * price;
   const fee = Math.ceil(gross / 50);
-  const silver = (buy ? -gross : gross) - fee;
+  const silver = buy ? -gross - fee : proceeds(gross);
   const balance = profile.balance + silver;
   let notice;
-  if (!board.open) notice = '交易所已收盤。明早八點再來吧。';
+  if (!board.open) notice = '交易所已收盤。下次開市是早上八點。';
   else if (slot !== String(board.slot)) notice = '報價已更新。請重新選擇份數，核對新總額。';
   else if (buy && spent + gross > 600) notice = '今天買入的本金會超過 600 銀，請減少份數。';
   else if (buy && held.units + count > 8) notice = '每種契約最多持有 8 份。';
@@ -123,7 +149,7 @@ export function orderDetails(profile, board, action) {
   if (units) holdings[key] = { units, cost: held.cost + (buy ? -silver : -cost) };
   else delete holdings[key];
   const profit = buy ? 0 : silver - cost;
-  const exchange = { holdings, date: board.date, spent: spent + (buy ? gross : 0),
+  const exchange = { ...book, holdings, date: board.date, spent: spent + (buy ? gross : 0),
     realized: (book.realized ?? 0) + profit };
   const label = `${buy ? '買入' : '賣出'}${contracts[key][0]} ×${count} · 每份 ${price} 銀 · 手續費 ${fee} 銀`;
   return change({ ...profile, exchange, balance }, label, silver);
@@ -139,6 +165,7 @@ export function exchangeScene(board, key, profile, pending) {
   const orders = {};
   const book = profile?.exchange;
   const spent = board.date === book?.date ? book.spent : 0;
+  const reminder = key && profile && residence(profile).index === 0;
   lines.push(`本交易日買入 ${spent}/600 銀　│　已實現損益 ${book?.realized ?? 0} 銀`);
   if (key) {
     const [name, , risk] = contracts[key];
@@ -147,7 +174,7 @@ export function exchangeScene(board, key, profile, pending) {
     const held = book?.holdings?.[key];
     if (held) {
       const value = held.units * prices[key];
-      lines.push(`持有 ${held.units} 份　·　平均成本 ${(held.cost / held.units).toFixed(2)} 銀　·　全賣預估損益 ${value - Math.ceil(value / 50) - held.cost} 銀`);
+      lines.push(`持有 ${held.units} 份　·　平均成本 ${(held.cost / held.units).toFixed(2)} 銀　·　全賣預估損益 ${proceeds(value) - held.cost} 銀`);
     }
     if (open) {
       for (const side of ['buy', 'sell']) {
@@ -157,7 +184,10 @@ export function exchangeScene(board, key, profile, pending) {
         }
       }
     }
-    if (profile && residence(profile).index === 0) lines.push('葛魯說「還住旅館啊？先攢下買小屋的錢，想好了再簽也不遲。」');
+    if (key === 'frog') lines.push(profile?.honey?.cargo
+      ? '劇院那批貨只登記了一隻王冠蛙。葛魯敲了敲帳本。「我只記上了船的。訂了多少，得看原單。」'
+      : '葛魯翻出一冊船運簿。「你也聽說劇院訂了整船的蛙？來，自己數數。」');
+    if (reminder && !book?.muted) lines.push('葛魯說「還住旅館啊？先攢下買小屋的錢，想好了再簽也不遲。」');
     if (pending) {
       const result = orderDetails(profile, board, pending);
       if (result?.notice) lines.push(result.notice);
@@ -172,8 +202,12 @@ export function exchangeScene(board, key, profile, pending) {
     lines.push('**每份報價**　·　銀幣');
     for (let i = 0; i < keys.length; i += 2) lines.push(`${menu[keys[i]]}　│　${menu[keys[i + 1]]}`);
     const owned = Object.entries(book?.holdings ?? {}).map(([id, held]) => `${contracts[id][0]} ×${held.units}`);
-    if (owned.length) lines.push(`**持有**　${owned.join('、')}`);
+    if (owned.length) {
+      const { net, unrealized } = portfolio(book, prices);
+      lines.push(`**持有**　${owned.join('、')}`,
+        `扣費後估值 ${net} 銀　│　帳面損益 ${unrealized} 銀`);
+    }
   }
   lines.push('-# 台灣時間　08、11、14、17、20 時更新，23 時收盤。');
-  return { lines, menu, orders };
+  return { lines, menu, orders, reminder };
 }

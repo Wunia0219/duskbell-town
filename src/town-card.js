@@ -284,6 +284,13 @@ export function renderCard(player, state, page = 'home', history = [], preview) 
     if (scene.confirm) components.push(row(button(scene.confirm, '確認成交'), secondary('market', '取消這筆')));
     else if (Object.keys(scene.orders).length) components.push(select('order', '選擇買賣份數，先核對總額', scene.orders));
     components.push(select('contract', '選一種魔物，翻看最近的報價', scene.menu));
+    const extras = [];
+    if (scene.reminder) extras.push(profile.exchange?.muted
+      ? secondary(`cottage-restore-${preview}`, '恢復買房提醒')
+      : secondary(`cottage-mute-${preview}`, '略過買房提醒'));
+    if (!scene.confirm && preview === 'frog') extras.push(profile.honey?.cargo
+      ? secondary('honey', '重讀劇院貨單') : secondary('honey-cargo', '翻船運簿 · 免費'));
+    if (extras.length) components.push(row(...extras));
     if (!scene.confirm) components.push(row(button('exchange', preview ? '回報價表' : '更新行情'),
       secondary('market', '回市集'), secondary('home', '回到城鎮')));
   } else if (page === 'market' && inTown) {
@@ -362,7 +369,7 @@ export function renderCard(player, state, page = 'home', history = [], preview) 
     art.scene = 'theater';
     lines.push(...scene.lines);
     for (const [action, label] of scene.actions) components.push(row(button(action, label)));
-    components.push(row(secondary('notes', '生活手記'), secondary('theater', '愚者之夜')));
+    components.push(row(secondary('notes', '生活手記'), secondary('theater', '愚者之夜'), secondary('frog-quotes', '王冠蛙行情')));
     components.push(row(secondary('residents', '居民與案件'), secondary('home', '回到城鎮')));
   } else if (inTown && page.startsWith('street-') && Object.hasOwn(districts, page.split('-')[1])) {
     const [, key, selected] = page.split('-');

@@ -268,6 +268,44 @@ test('the private exchange shows one shared board without changing either save',
   assert.deepEqual(['42', '84'].map(game.read), before);
 });
 
+test('frog quotes connect to the cargo record without revealing the original order or consuming an investigation', async t => {
+  const game = openGame(':memory:', () => basePriceTime);
+  t.after(() => game.close());
+  completeTutorial(game);
+  completeTutorial(game, '84');
+  const read = () => game.read('42');
+  const old = read();
+  const board = game.exchange();
+  const interact = event => respond(event, app, scope, game);
+  const controls = card => card.components.flatMap(row => row.components);
+  const click = (card, label) => ({ ...button, customId: controls(card).find(c => c.label === label).custom_id });
+  const press = (card, label) => interact(click(card, label));
+  const market = await press(await interact(input), '去市集');
+  const honey = await press(market, '劇院貨單');
+  const frog = await press(honey, '王冠蛙行情');
+  assert.match(frog.content, /王冠蛙　20 銀／份/);
+  assert.doesNotMatch(frog.content, /只登記了一隻|紙王冠一百頂/);
+  const quiet = await press(frog, '略過買房提醒');
+  assert.doesNotMatch(quiet.content, /還住旅館/);
+  const request = click(quiet, '翻船運簿 · 免費');
+  assert.equal(await interact({ ...request, user: { id: '84' } }), undefined);
+  const cargo = await interact(request);
+  assert.match(cargo.content, /金牙船運簿[\s\S]*只寫了一隻/);
+  assert.doesNotMatch(cargo.content, /紙王冠一百頂|更正貨單並交差/);
+  assert.match((await interact(request)).content, /已處理/);
+  const back = await press(cargo, '王冠蛙行情');
+  const restored = await press(back, '恢復買房提醒');
+  assert.match(restored.content, /還住旅館/);
+  assert.match((await press(restored, '重讀劇院貨單')).content, /金牙船運簿/);
+  const { honey: entry, exchange, ...unchanged } = read().profile;
+  assert.deepEqual(unchanged, old.profile);
+  assert.deepEqual(entry, { cargo: old.day });
+  assert.equal(exchange.muted, false);
+  assert.equal(game.apply('42', read().version, 'honey-report').receipt, undefined);
+  assert.deepEqual(game.read('84').profile, old.profile);
+  assert.deepEqual(game.exchange(), board);
+});
+
 test('contract confirmation checks the slot, save version and owner and settles exactly once', async t => {
   let now = basePriceTime;
   const directory = mkdtempSync(join(tmpdir(), 'contracts-'));

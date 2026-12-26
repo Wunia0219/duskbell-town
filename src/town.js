@@ -14,7 +14,7 @@ import { encounters } from './encounters.js';
 import { unlockedNotes } from './field-notes.js';
 import { activeExpedition, avatars } from './first-night.js';
 import { isMarketSale } from './market.js';
-import { contracts, orderPattern } from './exchange.js';
+import { contracts, orderPattern, reminderPattern } from './exchange.js';
 import { cardPrefix, renderCard } from './town-card.js';
 
 export function readScope(env) {
@@ -102,7 +102,8 @@ export async function respond(interaction, appId, { guildId, channelId }, game) 
   let action = cardAction;
   let value = cardDay;
   const trade = orderPattern.exec(action);
-  if ((interaction.isButton() && (action === 'exchange' || trade)) ||
+  const reminder = reminderPattern.exec(action);
+  if ((interaction.isButton() && (action === 'exchange' || action === 'frog-quotes' || trade || reminder)) ||
       (interaction.isStringSelectMenu() && ['contract', 'order'].includes(action))) {
     const state = game.read(player);
     if (state.profile?.stage !== 'complete' || activeExpedition(state.profile)) return;
@@ -110,10 +111,10 @@ export async function respond(interaction, appId, { guildId, channelId }, game) 
     if (selecting && interaction.values.length !== 1) return;
     const pending = action === 'order' ? interaction.values[0] : undefined;
     const order = action === 'order' ? orderPattern.exec(pending) : trade;
-    const key = action === 'contract' ? interaction.values[0] : order?.[1];
+    const key = action === 'contract' ? interaction.values[0] : action === 'frog-quotes' ? 'frog' : reminder?.[2] ?? order?.[1];
     if (action !== 'exchange' && !Object.hasOwn(contracts, key)) return;
     await interaction.deferUpdate();
-    const result = trade ? game.apply(player, version, action) : game.read(player);
+    const result = trade || reminder ? game.apply(player, version, action) : game.read(player);
     return showCard(interaction, { ...result, board: game.exchange(), pending }, 'exchange', [], key);
   }
   if (interaction.isButton()) {

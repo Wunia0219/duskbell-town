@@ -1,11 +1,32 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { DatabaseSync } from 'node:sqlite';
-import { contracts, exchangeScene, exchangeSlot, openExchange, orderDetails } from '../src/exchange.js';
+import { contracts, exchangeScene, exchangeSlot, openExchange, orderDetails, portfolio, setReminder } from '../src/exchange.js';
+import { lodgings } from '../src/first-night.js';
 
 const monday = Date.parse('2026-12-28T08:00:00+08:00');
 const hour = 3_600_000;
 const day = 24 * hour;
+
+test('portfolio values deduct separate sale fees and cabin reminders survive trading', () => {
+  const before = { stage: 'complete', balance: 900, lodging: lodgings.inn };
+  const prices = { frog: 20, slime: 30 };
+  const board = { date: '2026-12-28', slot: 42, open: true, prices };
+  const mute = setReminder(before, 'cottage-mute-frog');
+  assert.equal(mute.silver, 0);
+  assert.equal(setReminder(mute.profile, 'cottage-mute-slime'), undefined);
+  assert.equal(setReminder({ ...before, lodging: lodgings.cottage }, 'cottage-mute-slime'), undefined);
+  assert.equal(setReminder(before, 'cottage-mute-constructor'), undefined);
+  const bought = orderDetails(mute.profile, board, 'trade-frog-buy-1-42').profile;
+  const both = orderDetails(bought, board, 'trade-slime-buy-1-42').profile;
+  assert.deepEqual(portfolio(both.exchange, prices), { net: 48, unrealized: -4 });
+  assert.equal(both.exchange.muted, true);
+  const restored = setReminder(both, 'cottage-restore-slime').profile;
+  assert.equal(restored.exchange.muted, false);
+  const sold = orderDetails(restored, board, 'trade-frog-sell-1-42').profile;
+  const remaining = portfolio(sold.exchange, prices);
+  assert.equal(sold.balance + remaining.net, before.balance + sold.exchange.realized + remaining.unrealized);
+});
 
 test('order totals include rounded fees, shared limits, partial costs and new-day buying power', () => {
   const initial = { stage: 'complete', balance: 1500, experience: 45 };
