@@ -1,3 +1,5 @@
+import { activeExpedition, change, residence } from './first-night.js';
+
 // Five quotations and one close per Taiwan calendar day. Before 08:00 the
 // latest public information is still yesterday's close, even after game reset.
 const hours = [8, 11, 14, 17, 20, 23];
@@ -90,21 +92,88 @@ export function openExchange(db) {
   };
 }
 
-export function exchangeScene(board, key) {
+export const orderPattern = /^trade-([a-z]+)-(buy|sell)-([1-8])-(\d+)$/;
+
+export function orderDetails(profile, board, action) {
+  const match = orderPattern.exec(action);
+  if (!match || !Object.hasOwn(contracts, match[1]) || profile?.stage !== 'complete' || activeExpedition(profile)) return;
+  const [, key, side, quantity, slot] = match;
+  const count = Number(quantity);
+  const buy = side === 'buy';
+  const book = profile.exchange ?? {};
+  const held = book.holdings?.[key] ?? { units: 0, cost: 0 };
+  const spent = book.date === board.date ? book.spent : 0;
+  const price = board.prices[key];
+  const gross = count * price;
+  const fee = Math.ceil(gross / 50);
+  const silver = (buy ? -gross : gross) - fee;
+  const balance = profile.balance + silver;
+  let notice;
+  if (!board.open) notice = '交易所已收盤。明早八點再來吧。';
+  else if (slot !== String(board.slot)) notice = '報價已更新。請重新選擇份數，核對新總額。';
+  else if (buy && spent + gross > 600) notice = '今天買入的本金會超過 600 銀，請減少份數。';
+  else if (buy && held.units + count > 8) notice = '每種契約最多持有 8 份。';
+  else if (!buy && held.units < count) notice = '你手上的契約不夠賣這麼多份。';
+  else if (balance < 100) notice = '成交後身上要留 100 銀。請調整份數。';
+  if (notice) return { notice };
+  // Keep the entire remaining cost in whole silver. A final sale takes all residual rounding.
+  const cost = buy ? 0 : Math.round(held.cost * count / held.units);
+  const units = held.units + (buy ? count : -count);
+  const holdings = { ...book.holdings };
+  if (units) holdings[key] = { units, cost: held.cost + (buy ? -silver : -cost) };
+  else delete holdings[key];
+  const profit = buy ? 0 : silver - cost;
+  const exchange = { holdings, date: board.date, spent: spent + (buy ? gross : 0),
+    realized: (book.realized ?? 0) + profit };
+  const label = `${buy ? '買入' : '賣出'}${contracts[key][0]} ×${count} · 每份 ${price} 銀 · 手續費 ${fee} 銀`;
+  return change({ ...profile, exchange, balance }, label, silver);
+}
+
+export function exchangeScene(board, key, profile, pending) {
   const { date, time, prices, open, history, headline, subject } = board;
   const next = open ? `${hourLabel(hours[board.slot % 6 + 1])}${board.slot % 6 === 4 ? ' 收盤' : ' 更新'}` : '08:00 開市';
   const menu = Object.fromEntries(keys.map(id => [id, `${contracts[id][0]} · ${prices[id]} 銀`]));
   const lines = ['### 葛魯的金牙魔物交易所',
     `**${open ? '開市' : '已收盤'}**　${date} ${time}　│　${next}`,
     `> **本週耳聞 · ${contracts[subject][0]}**\n> 「${headline}」`];
+  const orders = {};
+  const book = profile?.exchange;
+  const spent = board.date === book?.date ? book.spent : 0;
+  lines.push(`本交易日買入 ${spent}/600 銀　│　已實現損益 ${book?.realized ?? 0} 銀`);
   if (key) {
     const [name, , risk] = contracts[key];
     lines.push(`**${name}　${prices[key]} 銀／份**　·　波動 ${risk}/5`, '最近報價　·　由新到舊',
       ...history.map(row => `${row.date.slice(5)}　${row.time}　│　${row.prices[key]} 銀`));
+    const held = book?.holdings?.[key];
+    if (held) {
+      const value = held.units * prices[key];
+      lines.push(`持有 ${held.units} 份　·　平均成本 ${(held.cost / held.units).toFixed(2)} 銀　·　全賣預估損益 ${value - Math.ceil(value / 50) - held.cost} 銀`);
+    }
+    if (open) {
+      for (const side of ['buy', 'sell']) {
+        for (let i = 1; i <= (side === 'buy' ? 8 - (held?.units ?? 0) : held?.units ?? 0); i++) {
+          const action = `trade-${key}-${side}-${i}-${board.slot}`;
+          orders[action] = `${side === 'buy' ? '買入' : '賣出'} ${i} 份`;
+        }
+      }
+    }
+    if (profile && residence(profile).index === 0) lines.push('葛魯說「還住旅館啊？先攢下買小屋的錢，想好了再簽也不遲。」');
+    if (pending) {
+      const result = orderDetails(profile, board, pending);
+      if (result?.notice) lines.push(result.notice);
+      else if (result?.profile) {
+        lines.push(`**請核對這筆契約**　${result.label}`,
+          `含費用共${result.silver < 0 ? '付' : '收'} ${Math.abs(result.silver)} 銀　·　成交後 ${result.profile.balance} 銀`);
+        return { lines, menu, confirm: pending };
+      }
+    }
+    lines.push('-# 買賣各收 2%，無條件進位到整銀。每種最多 8 份，成交後留 100 銀。賣出不退今日額度。');
   } else {
     lines.push('**每份報價**　·　銀幣');
     for (let i = 0; i < keys.length; i += 2) lines.push(`${menu[keys[i]]}　│　${menu[keys[i + 1]]}`);
+    const owned = Object.entries(book?.holdings ?? {}).map(([id, held]) => `${contracts[id][0]} ×${held.units}`);
+    if (owned.length) lines.push(`**持有**　${owned.join('、')}`);
   }
-  lines.push('-# 台灣時間　08、11、14、17、20 時更新，23 時收盤。現在只開放看行情。');
-  return { lines, menu };
+  lines.push('-# 台灣時間　08、11、14、17、20 時更新，23 時收盤。');
+  return { lines, menu, orders };
 }

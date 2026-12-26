@@ -14,7 +14,7 @@ import { encounters } from './encounters.js';
 import { unlockedNotes } from './field-notes.js';
 import { activeExpedition, avatars } from './first-night.js';
 import { isMarketSale } from './market.js';
-import { contracts } from './exchange.js';
+import { contracts, orderPattern } from './exchange.js';
 import { cardPrefix, renderCard } from './town-card.js';
 
 export function readScope(env) {
@@ -101,14 +101,20 @@ export async function respond(interaction, appId, { guildId, channelId }, game) 
 
   let action = cardAction;
   let value = cardDay;
-  if ((interaction.isButton() && action === 'exchange') ||
-      (interaction.isStringSelectMenu() && action === 'contract')) {
+  const trade = orderPattern.exec(action);
+  if ((interaction.isButton() && (action === 'exchange' || trade)) ||
+      (interaction.isStringSelectMenu() && ['contract', 'order'].includes(action))) {
     const state = game.read(player);
     if (state.profile?.stage !== 'complete' || activeExpedition(state.profile)) return;
-    const key = action === 'contract' ? interaction.values[0] : undefined;
-    if (action === 'contract' && (interaction.values.length !== 1 || !Object.hasOwn(contracts, key))) return;
+    const selecting = interaction.isStringSelectMenu();
+    if (selecting && interaction.values.length !== 1) return;
+    const pending = action === 'order' ? interaction.values[0] : undefined;
+    const order = action === 'order' ? orderPattern.exec(pending) : trade;
+    const key = action === 'contract' ? interaction.values[0] : order?.[1];
+    if (action !== 'exchange' && !Object.hasOwn(contracts, key)) return;
     await interaction.deferUpdate();
-    return showCard(interaction, { ...state, board: game.exchange() }, 'exchange', [], key);
+    const result = trade ? game.apply(player, version, action) : game.read(player);
+    return showCard(interaction, { ...result, board: game.exchange(), pending }, 'exchange', [], key);
   }
   if (interaction.isButton()) {
     if (action === 'open-name') {

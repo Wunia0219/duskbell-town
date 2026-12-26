@@ -1,11 +1,43 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { DatabaseSync } from 'node:sqlite';
-import { contracts, exchangeScene, exchangeSlot, openExchange } from '../src/exchange.js';
+import { contracts, exchangeScene, exchangeSlot, openExchange, orderDetails } from '../src/exchange.js';
 
 const monday = Date.parse('2026-12-28T08:00:00+08:00');
 const hour = 3_600_000;
 const day = 24 * hour;
+
+test('order totals include rounded fees, shared limits, partial costs and new-day buying power', () => {
+  const initial = { stage: 'complete', balance: 1500, experience: 45 };
+  const board = { date: '2026-12-28', slot: 42, open: true, prices: { slime: 30, chest: 150 } };
+  const order = (p, action, b = board) => orderDetails(p, b, `trade-${action}-${b.slot}`);
+  const buy = order(initial, 'slime-buy-3');
+  assert.equal(buy.silver, -92);
+  const p = buy.profile;
+  assert.equal(p.experience, 45);
+  const higher = { ...board, slot: 43, prices: { slime: 34 } };
+  const sell = order(p, 'slime-sell-3', higher);
+  assert.equal(sell.silver, 99);
+  assert.equal(sell.profile.exchange.realized, 7);
+  assert.equal(sell.profile.exchange.spent, 90);
+  assert.deepEqual(sell.profile.exchange.holdings, {});
+  const partial = order(p, 'slime-sell-1', higher);
+  const rest = order(partial.profile, 'slime-sell-2', higher);
+  assert.equal(rest.profile.balance - initial.balance, rest.profile.exchange.realized);
+  assert.match(order(p, 'slime-sell-4').notice, /不夠/);
+  assert.match(order(p, 'slime-buy-6').notice, /8 份/);
+  assert.match(order(p, 'chest-buy-4').notice, /600/);
+  assert.match(order({ ...initial, balance: 191 }, 'slime-buy-3').notice, /100/);
+  assert.equal(order({ ...initial, balance: 192 }, 'slime-buy-3').profile.balance, 100);
+  const capped = order(initial, 'chest-buy-4').profile;
+  assert.match(order(order(capped, 'chest-sell-4').profile, 'slime-buy-1').notice, /600/);
+  assert.equal(order(capped, 'slime-buy-1', { ...board, date: '2026-12-29', slot: 48 }).profile.exchange.spent, 30);
+  assert.match(order(p, 'slime-sell-1', { ...board, open: false }).notice, /收盤/);
+  assert.equal(order({ ...p, expedition: { phase: 'fight' } }, 'slime-buy-1'), undefined);
+  for (const bad of ['slime-buy-0', 'slime-buy-9', 'constructor-buy-1', 'slime-sell--1']) {
+    assert.equal(order(p, bad), undefined);
+  }
+});
 
 test('Taiwan market opens independently of 05:00, then publishes five quotes and a close', t => {
   const db = new DatabaseSync(':memory:');

@@ -268,6 +268,55 @@ test('the private exchange shows one shared board without changing either save',
   assert.deepEqual(['42', '84'].map(game.read), before);
 });
 
+test('contract confirmation checks the slot, save version and owner and settles exactly once', async t => {
+  let now = basePriceTime;
+  const directory = mkdtempSync(join(tmpdir(), 'contracts-'));
+  const file = join(directory, 'test.sqlite');
+  let game = openGame(file, () => now);
+  t.after(() => {
+    game.close();
+    rmSync(directory, { recursive: true });
+  });
+  completeTutorial(game);
+  completeTutorial(game, '84');
+  const read = () => game.read('42');
+  const old = read();
+  const interact = event => respond(event, app, scope, game);
+  const controls = card => card.components.flatMap(row => row.components);
+  const click = (card, label) => ({ ...button, customId: controls(card).find(c => c.label === label).custom_id });
+  const choose = (card, label) => {
+    const menu = controls(card).find(c => c.options?.some(opt => opt.label.startsWith(label)));
+    return interact({ ...input, isChatInputCommand: () => false, isStringSelectMenu: () => true,
+      customId: menu.custom_id, values: [menu.options.find(opt => opt.label.startsWith(label)).value] });
+  };
+  const market = await interact(click(await interact(input), '去市集'));
+  const board = await interact(click(market, '金牙行情'));
+  const detail = await choose(board, '史萊姆');
+  const confirm = await choose(detail, '買入 1 份');
+  assert.match(confirm.content, /共付 31 銀/);
+  const stale = click(confirm, '確認成交');
+  assert.equal(await interact({ ...stale, user: { id: '84' } }), undefined);
+  assert.deepEqual(read(), old);
+  now += 2 * 3_600_000;
+  const updated = await interact(stale);
+  assert.match(updated.content, /報價已更新/);
+  assert.deepEqual(read(), old);
+  const buy = click(await choose(updated, '買入 1 份'), '確認成交');
+  const bought = await interact(buy);
+  const settled = read();
+  assert.equal(settled.profile.exchange.holdings.slime.units, 1);
+  assert.equal(settled.profile.balance, old.profile.balance - game.exchange().prices.slime - 1);
+  game.close();
+  game = openGame(file, () => now);
+  assert.match((await interact(buy)).content, /已處理/);
+  assert.deepEqual(read(), settled);
+  const sell = click(await choose(bought, '賣出 1 份'), '確認成交');
+  await interact(sell);
+  assert.equal(read().profile.exchange.realized, -2);
+  assert.equal(read().profile.balance, old.profile.balance - 2);
+  assert.equal(game.read('84').profile.exchange, undefined);
+});
+
 test('title selection is private, idempotent and free across card and SQLite restarts', async t => {
   const directory = mkdtempSync(join(tmpdir(), 'titles-'));
   const file = join(directory, 'test.sqlite');

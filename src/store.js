@@ -14,7 +14,7 @@ import { wearTitle } from './achievements.js';
 import { advanceHoney } from './honey.js';
 import { chooseWalk } from './town-walks.js';
 import { chooseEncounter } from './encounters.js';
-import { openExchange } from './exchange.js';
+import { openExchange, orderDetails } from './exchange.js';
 
 function advanceGame({ profile, day, quote, tariff }, action, value, random) {
   if (action.startsWith('trail-') || action.startsWith('recall-')) return chooseEncounter(profile, action);
@@ -96,8 +96,8 @@ export function openGame(filename, now = Date.now, random = Math.random) {
     )
   `);
 
-  function read(player) {
-    const day = gameDay(now());
+  function readAt(player, timestamp) {
+    const day = gameDay(timestamp);
     const row = load.get(player);
     const tariff = tariffFor(priorActivities.get(player, day).total);
     return { day, tariff, quote: marketQuote(day, tariff), version: row?.version ?? 0,
@@ -107,7 +107,8 @@ export function openGame(filename, now = Date.now, random = Math.random) {
   function apply(player, expectedVersion, action, value) {
     db.exec('BEGIN IMMEDIATE');
     try {
-      const state = read(player);
+      const timestamp = now();
+      const state = readAt(player, timestamp);
       // A name can only be recorded once, even if two name forms were open.
       const choice = action === 'avatar' || action === 'mask' || action === 'origin' ||
         action === 'clue' ? value : '';
@@ -116,7 +117,9 @@ export function openGame(filename, now = Date.now, random = Math.random) {
       if (previous) {
         result = { ...state, receipt: previous, notice: '這個動作已處理。' };
       } else if (expectedVersion === state.version) {
-        const next = advanceGame(state, action, value, random);
+        const next = action.startsWith('trade-')
+          ? orderDetails(state.profile, readBoard(timestamp), action)
+          : advanceGame(state, action, value, random);
         if (next?.profile) {
           const version = state.version + 1;
           save.run(player, version, JSON.stringify(next.profile));
@@ -135,6 +138,6 @@ export function openGame(filename, now = Date.now, random = Math.random) {
     }
   }
 
-  return { read, apply, exchange: () => readBoard(now()),
+  return { read: player => readAt(player, now()), apply, exchange: () => readBoard(now()),
     receipts: player => silverReceipts.all(player), close: () => db.close() };
 }
