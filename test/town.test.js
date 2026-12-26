@@ -206,6 +206,59 @@ function completeTutorial(game, player = '42') {
   }
 }
 
+test('private wish cards retain two drops after reopening, rollover and replay without leaking between players', async t => {
+  const directory = mkdtempSync(join(tmpdir(), 'relics-'));
+  const filename = join(directory, 'test.sqlite');
+  let now = Date.parse('2026-12-27T04:59:59.999+08:00');
+  const rolls = [0.61, 0, 0.99, 0.99];
+  let game = openGame(filename, () => now, () => rolls.shift());
+  t.after(() => {
+    game.close();
+    rmSync(directory, { recursive: true });
+  });
+  completeTutorial(game);
+  completeTutorial(game, '84');
+  const other = game.read('84');
+  const read = () => game.read('42');
+  const interact = event => respond(event, app, scope, game);
+  const components = card => card.components.flatMap(row => row.components);
+  const click = (card, label) => interact({ ...button, customId: components(card).find(item => item.label === label).custom_id });
+  const bag = await click(await interact(input), '角色與背包');
+  let card = await click(bag, '四陵收藏');
+  for (const suit of ['梅花', '黑桃', '方塊', '紅心']) {
+    card = await click(card, suit);
+    assert.ok(card.content.includes(`${suit}收藏`));
+    assert.ok(card.content.length <= 2000 && card.components.length <= 5);
+  }
+  const menu = components(card).find(c => c.options);
+  assert.equal(menu.options.length, 18);
+  const choose = { ...input, isChatInputCommand: () => false, isStringSelectMenu: () => true,
+    customId: menu.custom_id, values: ['5'] };
+  assert.equal(await interact({ ...choose, user: { id: '84' } }), undefined);
+  assert.equal(await interact({ ...choose, values: ['20'] }), undefined);
+  const changed = await interact(choose);
+  assert.match(changed.content, /心願 · 糖霜小匙/);
+  assert.match((await interact(choose)).content, /已處理/);
+  const preview = await click(changed, '探索紅心王陵');
+  assert.match(preview.content, /心願 · 糖霜小匙/);
+  await click(preview, '確認再入陵 · 6 銀');
+  assert.deepEqual(read().profile.expedition.drops, [5, 20]);
+  assert.equal(game.apply('42', read().version, 'wish-heart-3').receipt, undefined);
+  game.close();
+  now++;
+  game = openGame(filename, () => now, () => assert.fail('unexpected reroll'));
+  assert.deepEqual(read().profile.expedition.drops, [5, 20]);
+  for (const action of ['heart-investigate', 'heart-observe']) game.apply('42', read().version, action);
+  const version = read().version;
+  const reward = game.apply('42', version, 'heart-door');
+  assert.deepEqual(game.apply('42', version, 'heart-door').profile, reward.profile);
+  assert.deepEqual(reward.profile.relics.heart.counts, { 5: 1, 20: 1 });
+  assert.equal(reward.profile.materials, 4);
+  assert.equal(reward.profile.relics.heart.target, undefined);
+  assert.match((await interact(input)).content, /紅心王冠/);
+  assert.deepEqual(game.read('84').profile, other.profile);
+});
+
 test('all twelve opening replies stay on their private covers, independent of trips and story progress', async t => {
   const directory = mkdtempSync(join(tmpdir(), 'court-greetings-'));
   const filename = join(directory, 'test.sqlite');
@@ -850,7 +903,7 @@ test('four courts keep separate books and unlock the finale before the 32nd memo
   const directory = mkdtempSync(join(tmpdir(), 'four-courts-'));
   const filename = join(directory, 'journey.sqlite');
   let now = basePriceTime;
-  let game = openGame(filename, () => now);
+  let game = openGame(filename, () => now, () => 0);
   t.after(() => {
     game.close();
     rmSync(directory, { recursive: true });
@@ -889,7 +942,7 @@ test('four courts keep separate books and unlock the finale before the 32nd memo
     assert.equal(apply(`${prefix}-read-1`).receipt, undefined);
     game.close();
     now += 86400000;
-    game = openGame(filename, () => now);
+    game = openGame(filename, () => now, () => 0);
     const search = await press(await interact(input), '和平調查');
     const clue = await press(search, key === 'heart' ? '觀察停擺順序' : '查閱通行線索');
     assert.ok(clue.content.includes(court.acts[0].search));

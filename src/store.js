@@ -9,8 +9,10 @@ import { advanceCompanion, isPetTalk } from './companions.js';
 import { advanceTheater } from './theater.js';
 import { advanceCharacter } from './character.js';
 import { answerNote } from './field-notes.js';
+import { switchWish } from './relics.js';
 
-function advanceGame({ profile, day, quote, tariff }, action, value) {
+function advanceGame({ profile, day, quote, tariff }, action, value, random) {
+  if (action.startsWith('wish-')) return switchWish(profile, action, day);
   if (action.startsWith('note-')) return answerNote(profile, action);
   if (action.startsWith('build-')) return advanceCharacter(profile, action);
   if (action.startsWith('show-')) return advanceTheater(profile, action, day, value);
@@ -23,7 +25,7 @@ function advanceGame({ profile, day, quote, tariff }, action, value) {
   if (action.startsWith('heart-enter') && value !== day && (value !== undefined || tariff.min > 0)) {
     return { notice: '今天的入陵費已更新，請重新確認後再出發。' };
   }
-  if (action.startsWith('heart-')) return advanceRedHeart(profile, action, day, tariff);
+  if (action.startsWith('heart-')) return advanceRedHeart(profile, action, day, tariff, random);
   if (action.startsWith('life-')) return advanceLife(profile, action, day, quote);
   if (action.startsWith('case-')) return advanceCase(profile, action, day, tariff);
   if (action.startsWith('pet-')) return advanceCompanion(profile, action, day);
@@ -31,7 +33,7 @@ function advanceGame({ profile, day, quote, tariff }, action, value) {
   return advance(profile, action, value, day, quote);
 }
 
-export function openGame(filename, now = Date.now) {
+export function openGame(filename, now = Date.now, random = Math.random) {
   const db = new DatabaseSync(filename);
   db.exec(`
     PRAGMA busy_timeout = 5000;
@@ -104,7 +106,7 @@ export function openGame(filename, now = Date.now) {
       if (previous) {
         result = { ...state, receipt: previous, notice: '這個動作已處理。' };
       } else if (expectedVersion === state.version) {
-        const next = advanceGame(state, action, value);
+        const next = advanceGame(state, action, value, random);
         if (next?.profile) {
           const version = state.version + 1;
           save.run(player, version, JSON.stringify(next.profile));

@@ -37,6 +37,7 @@ pages.add('character');
 pages.add('notes');
 for (const key of Object.keys(courts)) {
   pages.add(`crown-${key}`);
+  pages.add(`album-${key}`);
   if (key === 'heart') continue;
   pages.add(`visit-${key}`);
   pages.add(`story-${key}`);
@@ -116,6 +117,9 @@ export async function respond(interaction, appId, { guildId, channelId }, game) 
       !action?.startsWith('heart-') && !action?.startsWith('life-') && !action?.startsWith('case-') &&
       !action?.startsWith('story-') && !action?.startsWith('pet-') && !action?.startsWith('show-') &&
       !action?.startsWith('build-') && !action?.startsWith('note-') && !/^house-upgrade-[2-5]$/.test(action)) return;
+  } else if (interaction.isStringSelectMenu() && /^wish-(heart|club|spade|diamond)$/.test(action)) {
+    if (interaction.values.length !== 1 || !/^([1-9]|1[0-9])$/.test(interaction.values[0])) return;
+    action += `-${interaction.values[0]}`;
   } else if (interaction.isStringSelectMenu() && action === 'journal') {
     const state = game.read(player);
     if (interaction.values.length !== 1 || !state.profile || !unlockedNotes(state.profile).includes(interaction.values[0])) return;
@@ -156,6 +160,7 @@ export async function respond(interaction, appId, { guildId, channelId }, game) 
   await interaction.deferUpdate();
   const result = game.apply(player, version, action, value);
   let page = 'home';
+  if (action.startsWith('wish-')) page = `album-${action.split('-')[1]}`;
   if (marketActions.has(action)) page = 'market';
   if (action.startsWith('heart-enter') && !result.receipt) page = action === 'heart-enter' ? 'red-heart' : action.replace('heart-enter-', 'visit-');
   if (action.startsWith('life-')) page = action.startsWith('life-sell-') ? 'produce' : 'life';

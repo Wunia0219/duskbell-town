@@ -17,6 +17,7 @@ import { program, theaterScene } from './theater.js';
 import { earnedToday, dailyExperienceLimit } from './progression.js';
 import { characterScene, expeditionBonuses, levelAt } from './character.js';
 import { fieldScene, unlockedNotes } from './field-notes.js';
+import { album, crownTrips, wishLine } from './relics.js';
 
 export const cardPrefix = 'duskbell:v2:';
 
@@ -45,6 +46,7 @@ function expeditionScene(profile, day, page, tariff) {
     const lines = [`### ${key === 'heart' ? '再探' : '探索'}${court.suit}王陵`, `目的地　${court.name} · ${room.room}`,
       `可迎戰${court.guard}，或找出通行線索。成功探索會推進${court.suit}研究。`,
       `確認出發會花 ${tariff.entry} 銀與今日 1 趟。倒下或撤退會結束本趟。`];
+    lines.push(wishLine(profile, key, day));
     if (profile.companion) lines.push(`同行　${companions[profile.companion].name} · 每趟親密 +5，上限 1,000。`);
     const boosts = expeditionBonuses(profile);
     lines.push(`出發準備　攻擊 +${boosts.power} · 生命 +${boosts.health}${boosts.hint ? ' · 可看提示' : ''}${boosts.negotiate ? ' · 可交涉' : ''}`);
@@ -146,7 +148,7 @@ function journal(profile, page) {
     for (let i = 0; i < read; i++) revisit[i + 1] = `第 ${i + 1} 幕 · ${acts[i].title}`;
     if (profile.catalog.includes(`${suit}王冠`)) lines.push(`圖鑑已登錄${suit}王冠。`);
     else if (research >= crownClueResearch) {
-      lines.push(`已發現王冠線索。再完成 ${crownResearch - research} 趟${suit}探索可登錄王冠。`);
+      lines.push(`已發現王冠線索。再完成 ${crownTrips(profile, key)} 趟${suit}探索可登錄王冠。`);
     }
   }
   const next = acts[read];
@@ -212,8 +214,19 @@ export function renderCard(player, state, page = 'home', history = [], preview) 
       }
     }
     if (history.length) lines.push('### 近期銀幣收據', ...history.map(item => `${item.day} · ${receiptLine(item)}`));
-    if (inTown) components.push(row(button('character', '配點與裝備')));
+    if (inTown) components.push(row(button('character', '配點與裝備'), secondary('album-heart', '四陵收藏')));
     components.push(row(secondary('home', adventure?.expedition ? '繼續探索' : '回到城鎮')));
+  } else if (inTown && /^album-(heart|club|spade|diamond)$/.test(page)) {
+    const key = page.slice(6);
+    const scene = album(profile, key, day);
+    lines.push(...scene.lines);
+    if (profile.catalog.includes(`${courts[key].suit}王冠`)) art.scene = `crown-${key}`;
+    components.push(row(...Object.entries(courts).map(([id, court]) => ({
+      ...secondary(`album-${id}`, court.suit), disabled: key === id
+    }))));
+    if (Object.keys(scene.choices).length) components.push(select(`wish-${key}`, '換一件想找的收藏', scene.choices));
+    components.push(row(button(key === 'heart' ? 'red-heart' : `visit-${key}`, `探索${courts[key].suit}王陵`),
+      secondary('bag', '角色與背包'), secondary('home', '回到城鎮')));
   } else if (page === 'character' && inTown) {
     const scene = characterScene(profile);
     lines.push(...scene.lines);
@@ -379,7 +392,8 @@ export function renderCard(player, state, page = 'home', history = [], preview) 
       secondary(`heart-assist-${i}`, move.label))));
     components.push(adventure.expedition
       ? row(secondary('bag', '角色與背包'), button('heart-retreat', '撤退 · 結束本趟', ButtonStyle.Danger))
-      : row(secondary('character', '配點與裝備'), secondary('tombs', '四王遺夢'), secondary('home', '回到城鎮')));
+      : row(secondary('character', '配點與裝備'), secondary(`album-${page === 'red-heart' ? 'heart' : page.slice(6)}`, '四陵收藏'),
+        secondary('tombs', '四王遺夢'), secondary('home', '回到城鎮')));
   } else {
     switch (profile?.stage) {
       case undefined:
@@ -451,7 +465,8 @@ export function renderCard(player, state, page = 'home', history = [], preview) 
           if (profile.expedition.result === 'success') {
             lines.push(profile.expedition.rewards);
             const key = profile.expedition.court ?? 'heart';
-            if (courtProgress(profile, key).research === crownResearch && profile.catalog.includes(`${courts[key].suit}王冠`)) {
+            if (profile.expedition.newCrown ?? (courtProgress(profile, key).research === crownResearch &&
+              profile.catalog.includes(`${courts[key].suit}王冠`))) {
               art.scene = `crown-${key}`;
               lines.push(courts[key].crownNote);
             }

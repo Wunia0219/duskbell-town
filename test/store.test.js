@@ -184,7 +184,7 @@ test('a failed receipt rolls back the save and a second connection sees the comm
 
 test('peaceful red-heart runs share the tutorial quota and only register the first pass', t => {
   let now = Date.parse('2026-12-26T20:59:59.999Z');
-  const game = openGame(':memory:', () => now);
+  const game = openGame(':memory:', () => now, () => 0);
   t.after(() => game.close());
   assert.equal(game.apply(player, 0, 'heart-enter').profile, null);
   const completed = finishTutorial(game);
@@ -548,7 +548,7 @@ for (const route of ['fight', 'investigate']) {
     const dir = mkdtempSync(join(tmpdir(), 'duskbell-red-heart-story-'));
     const filename = join(dir, 'test.sqlite');
     let now = Date.parse('2026-12-26T12:00:00+08:00');
-    let game = openGame(filename, () => now);
+    let game = openGame(filename, () => now, () => 0);
     t.after(() => {
       game.close();
       rmSync(dir, { recursive: true });

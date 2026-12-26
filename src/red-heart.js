@@ -1,6 +1,7 @@
 import { activeExpedition, change, chargeDeparture, prices } from './first-night.js';
-import { crownResearch, nextRedHeartAct, redHeartActs, redHeartResearchCap } from './red-heart-story.js';
-import { courts, courtProgress, roomFor, saveProgress } from './courts.js';
+import { nextRedHeartAct, redHeartActs } from './red-heart-story.js';
+import { courts, courtProgress, roomFor } from './courts.js';
+import { collect, rollRelics } from './relics.js';
 import { discoveries } from './investigation.js';
 import { accompany, availableSkills } from './companions.js';
 import { companions } from './companion-stories.js';
@@ -29,35 +30,32 @@ export function guardTurn(round, bonuses) {
   return { ...base, attack };
 }
 
-function finish(profile, detail, status) {
+function finish(profile, detail, status, day) {
   const expedition = { ...profile.expedition, phase: 'ended', result: status, detail };
   if (status !== 'success') return change({ ...profile, expedition }, detail);
 
   const key = expedition.court ?? 'heart';
   const court = courts[key];
   const before = courtProgress(profile, key).research;
-  const research = Math.min(before + 1, redHeartResearchCap);
-  const catalog = [...profile.catalog];
-  const rewards = [`普通材料 ${materialsPerClear} 份`];
-  if (research > before) rewards.push(`${court.suit}研究 +1`);
+  // Trips started on earlier builds have no stored drops yet.
+  const result = collect(profile, key, day, expedition.drops ?? rollRelics());
+  const catalog = [...result.profile.catalog];
+  const rewards = [`普通材料 ${materialsPerClear} 份`, ...result.rewards];
+  expedition.newCrown = result.newCrown;
   if (key === 'heart' && !catalog.includes(pass)) {
     catalog.push(pass);
     rewards.push(`圖鑑登錄${pass}`);
   }
-  const crown = `${court.suit}王冠`;
-  if (research >= crownResearch && !catalog.includes(crown)) {
-    catalog.push(crown);
-    rewards.push(`圖鑑登錄${crown}`);
+  for (const [index, act] of redHeartActs.entries()) {
+    if (act.threshold > before && act.threshold <= result.research) rewards.push(`解鎖「${court.acts[index].title}」`);
   }
-  const unlocked = redHeartActs.findIndex(act => act.threshold > before && act.threshold === research);
-  if (unlocked >= 0) rewards.push(`解鎖「${court.acts[unlocked].title}」`);
   expedition.rewards = rewards.join('、');
   return change({
-    ...saveProgress(profile, key, { research }), expedition, materials: profile.materials + materialsPerClear, catalog
+    ...result.profile, expedition, materials: profile.materials + materialsPerClear, catalog
   }, `${detail}　${expedition.rewards}`);
 }
 
-function fight(profile, expedition, action) {
+function fight(profile, expedition, action, day) {
   const turn = guardTurn(expedition.round, expedition.bonuses);
   const full = maxHealth + (expedition.bonuses?.health ?? 0);
   let { health, enemyHealth } = expedition;
@@ -112,12 +110,12 @@ function fight(profile, expedition, action) {
     ...(assist && { assist: assist.name }),
     health, enemyHealth, round: expedition.round + 1, detail } };
   const guard = courts[expedition.court ?? 'heart'].guard;
-  if (!enemyHealth) return finish(next, `擊倒${guard}`, 'success');
+  if (!enemyHealth) return finish(next, `擊倒${guard}`, 'success', day);
   if (!health) return finish(next, `被${guard}擊倒`, 'defeat');
   return change(next, `第 ${next.expedition.round} 回合　${detail}`);
 }
 
-export function advanceRedHeart(profile, action, day, tariff = prices) {
+export function advanceRedHeart(profile, action, day, tariff = prices, random = Math.random) {
   if (profile?.stage !== 'complete') return null;
   const expedition = activeExpedition(profile);
   const entry = /^heart-enter(?:-(club|spade|diamond))?$/.exec(action);
@@ -128,9 +126,11 @@ export function advanceRedHeart(profile, action, day, tariff = prices) {
     const court = entry[1] ?? 'heart';
     const act = nextRedHeartAct(courtProgress(profile, court).research);
     const { profile: traveler, gain } = accompany(departure.profile, day);
-    const run = { phase: 'approach', day, court, act, bonuses: expeditionBonuses(profile) };
+    const run = { phase: 'approach', day, court, act, bonuses: expeditionBonuses(profile), drops: rollRelics(random) };
     const joined = gain ? `，${companions[profile.companion].name}親密 +${gain}` : '';
-    return change({ ...traveler, expedition: run }, `${roomFor(run).room}入陵費${joined}`, -tariff.entry);
+    const firstVisits = { ...profile.firstVisits };
+    firstVisits[court] ??= court === 'heart' ? profile.departureDay ?? day : day;
+    return change({ ...traveler, firstVisits, expedition: run }, `${roomFor(run).room}入陵費${joined}`, -tariff.entry);
   }
   if (!expedition) return null;
   const room = roomFor(expedition);
@@ -153,7 +153,7 @@ export function advanceRedHeart(profile, action, day, tariff = prices) {
       return change({ ...profile, expedition: { ...expedition, observed: true } }, `記下${room.room}的通行線索`);
     case 'heart-door':
       if (expedition.phase !== 'investigate' || !expedition.observed) return null;
-      return finish(profile, room.passage ?? `${room.bypass}，通過${room.room}`, 'success');
+      return finish(profile, room.passage ?? `${room.bypass}，通過${room.room}`, 'success', day);
     case 'heart-wrong':
       if (expedition.phase !== 'investigate' || !expedition.observed) return null;
       return { notice: `${discoveries[room.room].retry}\n-# 看看通行線索，還可以再試一次。` };
@@ -164,7 +164,7 @@ export function advanceRedHeart(profile, action, day, tariff = prices) {
     case 'heart-assist-0':
     case 'heart-assist-1':
     case 'heart-assist-2':
-      return expedition.phase === 'fight' ? fight(profile, expedition, action) : null;
+      return expedition.phase === 'fight' ? fight(profile, expedition, action, day) : null;
     case 'heart-retreat':
       return finish(profile, `撤出${room.room}`, 'retreat');
     default:

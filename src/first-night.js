@@ -107,7 +107,7 @@ export function advance(profile, action, value, day, quote) {
     case 'enroll':
       if (stage !== 'enroll') return null;
       return change({
-        ...profile, stage: 'bell', balance: 150, bread: 2, torch: 2, materials: 0, experience: 0,
+        ...profile, stage: 'bell', enrolledDay: day, balance: 150, bread: 2, torch: 2, materials: 0, experience: 0,
         research: 0, catalog: [], tools: ['基礎工具'], lodging: lodgings.inn,
         keepsake: origins[profile.origin].keepsake
       }, '領取新手物資', 150);
