@@ -1,6 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { album, collect, collectionSize, crownTrips, relics, rollRelics, switchWish, wishLine } from '../src/relics.js';
+import { itinerary } from '../src/itinerary.js';
 
 const date = day => new Date(Date.UTC(2026, 0, day)).toISOString().slice(0, 10);
 const traveler = () => ({ stage: 'complete', enrolledDay: date(1), departureDay: date(1),
@@ -108,4 +109,26 @@ test('last item by day 610 or earlier through the late wish, with the title awar
   for (let n = 546; n <= 548; n++) early = clear(early, n);
   assert.equal(collectionSize(clear(early, 548)), 79);
   assert.equal(collectionSize(clear(early, 549)), 80);
+});
+
+test('a single hint respects the four-point gap, actual visits and priority of unread memories over relics', () => {
+  const p = { ...traveler(), experience: 8124, research: 3 };
+  assert.equal(itinerary(p, 'heart'), null);
+  p.research = 4;
+  assert.equal(itinerary(p, 'heart').action, 'visit-club');
+  p.research = 28;
+  p.relics = { heart: { visits: 18 } };
+  assert.equal(itinerary(p, 'heart').lines.length, 1);
+  p.relics.heart.visits = 19;
+  assert.match(itinerary(p, 'heart').lines[1], /未達當地 19 趟門檻/);
+  const full = almostComplete();
+  assert.equal(itinerary(full, 'club').action, 'red-heart');
+  assert.equal(itinerary(full, 'heart'), null);
+  full.courts.spade = { readActs: 7, research: 30 };
+  assert.equal(itinerary(full, 'club').action, 'visit-spade');
+  full.courts.spade.research = 31;
+  assert.equal(itinerary(full, 'club').action, 'story-spade');
+  full.courts.spade.readActs = 8;
+  full.relics.heart.counts[19] = 1;
+  assert.equal(itinerary(full, 'club'), null);
 });

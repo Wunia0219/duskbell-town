@@ -18,6 +18,7 @@ import { earnedToday, dailyExperienceLimit } from './progression.js';
 import { characterScene, expeditionBonuses, levelAt } from './character.js';
 import { fieldScene, unlockedNotes } from './field-notes.js';
 import { album, crownTrips, wishLine } from './relics.js';
+import { itinerary, visitPage } from './itinerary.js';
 
 export const cardPrefix = 'duskbell:v2:';
 
@@ -39,7 +40,7 @@ function produceStock(stock) {
 function expeditionScene(profile, day, page, tariff) {
   const expedition = activeExpedition(profile);
   if (!expedition) {
-    const key = page === 'red-heart' ? 'heart' : page.match(/^visit-(club|spade|diamond)$/)?.[1];
+    const key = page === 'red-heart' ? 'heart' : page.match(/^(?:visit|quiet)-(heart|club|spade|diamond)$/)?.[1];
     if (!key) return null;
     const court = courts[key];
     const room = roomFor({ court: key, act: nextRedHeartAct(courtProgress(profile, key).research) });
@@ -50,16 +51,19 @@ function expeditionScene(profile, day, page, tariff) {
     if (profile.companion) lines.push(`同行　${companions[profile.companion].name} · 每趟親密 +5，上限 1,000。`);
     const boosts = expeditionBonuses(profile);
     lines.push(`出發準備　攻擊 +${boosts.power} · 生命 +${boosts.health}${boosts.hint ? ' · 可看提示' : ''}${boosts.negotiate ? ' · 可交涉' : ''}`);
+    const plan = { lines, key, scene: court.scene, actions: [] };
+    if (!page.startsWith('quiet-')) plan.tip = itinerary(profile, key);
     if (tripsUsed(profile, day) >= dailyTrips) {
       lines.push('今日的王陵趟次已用完。台灣時間 05:00 補滿兩趟。');
-      return { lines, scene: court.scene, actions: [] };
+      return plan;
     }
     if (profile.balance < tariff.entry) {
       lines.push('銀幣不足，無法支付入陵費。');
-      return { lines, scene: court.scene, actions: [] };
+      return plan;
     }
     const entry = key === 'heart' ? 'heart-enter' : `heart-enter-${key}`;
-    return { lines, scene: court.scene, actions: [[entry, `確認再入陵 · ${tariff.entry} 銀`]] };
+    plan.actions.push([entry, `確認再入陵 · ${tariff.entry} 銀`]);
+    return plan;
   }
 
   const room = roomFor(expedition);
@@ -225,7 +229,7 @@ export function renderCard(player, state, page = 'home', history = [], preview) 
       ...secondary(`album-${id}`, court.suit), disabled: key === id
     }))));
     if (Object.keys(scene.choices).length) components.push(select(`wish-${key}`, '換一件想找的收藏', scene.choices));
-    components.push(row(button(key === 'heart' ? 'red-heart' : `visit-${key}`, `探索${courts[key].suit}王陵`),
+    components.push(row(button(visitPage(key), `探索${courts[key].suit}王陵`),
       secondary('bag', '角色與背包'), secondary('home', '回到城鎮')));
   } else if (page === 'character' && inTown) {
     const scene = characterScene(profile);
@@ -338,7 +342,7 @@ export function renderCard(player, state, page = 'home', history = [], preview) 
     for (const [key, court] of Object.entries(courts)) {
       const { research, readActs = 0, endingDay } = courtProgress(profile, key);
       const prefix = key === 'heart' ? 'story' : `story-${key}`;
-      const visit = key === 'heart' ? 'red-heart' : `visit-${key}`;
+      const visit = visitPage(key);
       const available = research >= redHeartActs[readActs]?.threshold;
       const status = endingDay ? '已讀完結局' : readActs === 8 ? '可讀結局' : available ? '有新回憶' : '';
       lines.push(`**${court.name} · ${court.king}**　研究 ${research}/31　已讀 ${readActs}/8　${status}`);
@@ -388,11 +392,17 @@ export function renderCard(player, state, page = 'home', history = [], preview) 
     art.scene = run && court.sceneActs.includes(run.act ?? 1) ? court.scene : adventure.scene;
     lines.push(...adventure.lines);
     if (adventure.actions.length) components.push(row(...adventure.actions.map(([action, label]) => button(action, label))));
+    if (adventure.tip) {
+      lines.push(...adventure.tip.lines);
+      components.push(row(secondary(adventure.tip.action, adventure.tip.label), secondary(`quiet-${adventure.key}`, '先照原路走')));
+    } else if (page.startsWith('quiet-')) {
+      components.push(row(secondary(visitPage(adventure.key), '再看看手帳')));
+    }
     if (adventure.assists?.length) components.push(row(...adventure.assists.map((move, i) =>
       secondary(`heart-assist-${i}`, move.label))));
     components.push(adventure.expedition
       ? row(secondary('bag', '角色與背包'), button('heart-retreat', '撤退 · 結束本趟', ButtonStyle.Danger))
-      : row(secondary('character', '配點與裝備'), secondary(`album-${page === 'red-heart' ? 'heart' : page.slice(6)}`, '四陵收藏'),
+      : row(secondary('character', '配點與裝備'), secondary(`album-${adventure.key}`, '四陵收藏'),
         secondary('tombs', '四王遺夢'), secondary('home', '回到城鎮')));
   } else {
     switch (profile?.stage) {

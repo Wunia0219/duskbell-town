@@ -38,6 +38,7 @@ pages.add('notes');
 for (const key of Object.keys(courts)) {
   pages.add(`crown-${key}`);
   pages.add(`album-${key}`);
+  pages.add(`quiet-${key}`);
   if (key === 'heart') continue;
   pages.add(`visit-${key}`);
   pages.add(`story-${key}`);

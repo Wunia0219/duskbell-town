@@ -257,6 +257,17 @@ test('private wish cards retain two drops after reopening, rollover and replay w
   assert.equal(reward.profile.relics.heart.target, undefined);
   assert.match((await interact(input)).content, /紅心王冠/);
   assert.deepEqual(game.read('84').profile, other.profile);
+  const beforeTip = read();
+  const plan = await click(await interact(input), '再探紅心王陵');
+  const quiet = await click(plan, '先照原路走');
+  assert.doesNotMatch(quiet.content, /梅花那一頁/);
+  assert.ok(components(quiet).some(item => item.custom_id.includes(':heart-enter:')));
+  const restored = await click(quiet, '再看看手帳');
+  assert.match(restored.content, /梅花那一頁/);
+  const detour = await click(restored, '看看梅花王陵');
+  assert.match(detour.content, /探索梅花王陵/);
+  assert.ok(components(detour).some(item => item.custom_id.includes(':heart-enter-club:')));
+  assert.deepEqual(read(), beforeTip);
 });
 
 test('all twelve opening replies stay on their private covers, independent of trips and story progress', async t => {
