@@ -5,6 +5,9 @@ import { maxHealth } from './red-heart.js';
 const palette = {
   heart: ['♥', 0xbc5266], club: ['♣', 0x79b5a4], spade: ['♠', 0xb2809d], diamond: ['♦', 0x9289d4]
 };
+const streets = {
+  bell: ['♢', 0xc09b69], quay: ['≈', 0x669ca2], stalls: ['❖', 0xab815c], wings: ['✧', 0x9c6881]
+};
 const buttons = {
   'heart-fight': '⚔️', 'heart-investigate': '🔎', 'heart-observe': '🕯️', 'heart-negotiate': '💬',
   'heart-attack': '⚔️', 'heart-defend': '🛡️', 'heart-bread': '🍞', 'heart-salve': '🧴',
@@ -15,6 +18,10 @@ const text = content => ({ type: Type.TextDisplay, content });
 const rule = () => ({ type: Type.Separator, divider: true, spacing: 1 });
 
 export function frameTheme(page, profile, adventure) {
+  if (!adventure && profile?.stage === 'complete' && page.startsWith('street-') && Object.hasOwn(streets, page.split('-')[1])) {
+    const [suit, color] = streets[page.split('-')[1]];
+    return { suit, color, subtitle: '暮鐘鎮　·　街坊見聞' };
+  }
   const run = adventure?.expedition;
   const visit = adventure?.key ?? (run && (run.court ?? 'heart'));
   const journal = /^(?:story|album|crown)(?:-(heart|club|spade|diamond))?(?:-|$)/.exec(page);

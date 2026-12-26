@@ -21,6 +21,8 @@ import { album, crownTrips, wishLine } from './relics.js';
 import { itinerary, visitPage } from './itinerary.js';
 import { achievementPage, chapters } from './achievements.js';
 import { honeyScene } from './honey.js';
+import { walkIndex, streetScene } from './town-walks.js';
+import { districts } from './street-stories.js';
 import { buttonIcon, frameTheme } from './card-frame.js';
 
 export const cardPrefix = 'duskbell:v2:';
@@ -351,11 +353,28 @@ export function renderCard(player, state, page = 'home', history = [], preview) 
     for (const [action, label] of scene.actions) components.push(row(button(action, label)));
     components.push(row(secondary('notes', '生活手記'), secondary('theater', '愚者之夜')));
     components.push(row(secondary('residents', '居民與案件'), secondary('home', '回到城鎮')));
+  } else if (inTown && page.startsWith('street-') && Object.hasOwn(districts, page.split('-')[1])) {
+    const [, key, selected] = page.split('-');
+    const scene = streetScene(profile, key, selected);
+    if (key === 'bell') art.scene = 'tower';
+    if (key === 'wings') art.scene = 'theater';
+    lines.push(...scene.lines);
+    if (scene.actions.length) components.push(row(...scene.actions.map(([action, label]) => button(action, label))));
+    if (Object.keys(scene.menu).length) components.push(select(`reread-${key}`, '重讀這條街的故事', scene.menu));
+    const routes = Object.entries(scene.labels)
+      .filter(([id]) => !scene.actions.some(([action]) => action === `street-${id}`))
+      .map(([id, label]) => ({ ...secondary(`street-${id}`, label), disabled: key === id }));
+    components.push(row(...routes.slice(0, 2)), row(...routes.slice(2)));
+    components.push(row(secondary('residents', '居民與案件'), secondary('home', '回到城鎮')));
   } else if (page === 'residents' && inTown) {
     const scene = residentScene(profile, day, tariff);
     lines.push(...scene.lines);
+    const walks = walkIndex(profile);
+    const cases = Number(Boolean(profile.purseCase?.closedDay)) + Number(Boolean(profile.honey?.closed));
+    lines.push(`**城鎮奇遇**　${walks.count + cases}/30　·　${walks.available ? walks.available + ' 處有新故事' : '散步紀錄可重讀'}`);
     if (scene.actions.length) components.push(row(...scene.actions.map(([action, label]) => button(action, label))));
-    components.push(row(secondary('honey', '王冠上的蜂蜜'), secondary('home', '回到城鎮')));
+    components.push(row(secondary('honey', '王冠上的蜂蜜'), secondary('street-bell', '到鎮上散步')));
+    components.push(row(secondary('home', '回到城鎮')));
   } else if (inTown && (page === 'theater' || page.startsWith('playbill-'))) {
     const scene = theaterScene(profile, day, page.slice('playbill-'.length));
     art.scene = 'theater';

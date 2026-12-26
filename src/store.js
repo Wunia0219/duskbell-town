@@ -12,8 +12,10 @@ import { answerNote } from './field-notes.js';
 import { switchWish } from './relics.js';
 import { wearTitle } from './achievements.js';
 import { advanceHoney } from './honey.js';
+import { chooseWalk } from './town-walks.js';
 
 function advanceGame({ profile, day, quote, tariff }, action, value, random) {
+  if (action.startsWith('walk-')) return chooseWalk(profile, action);
   if (action.startsWith('wish-')) return switchWish(profile, action, day);
   if (action.startsWith('title-')) return wearTitle(profile, action);
   if (action.startsWith('honey-')) return advanceHoney(profile, action, day, tariff);

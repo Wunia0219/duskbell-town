@@ -698,6 +698,49 @@ test('an old private quote refreshes at 05:00 before the sale and shows the cott
   assert.equal(findButton(housing, '確認入住溫馨小屋 · 1,000 銀'), undefined);
 });
 
+test('a private street walk remembers the first response across 05:00, replay and SQLite reopen', async t => {
+  const directory = mkdtempSync(join(tmpdir(), 'town-walk-'));
+  const file = join(directory, 'test.sqlite');
+  let now = Date.parse('2026-12-27T04:59:59.999+08:00');
+  let game = openGame(file, () => now);
+  t.after(() => {
+    game.close();
+    rmSync(directory, { recursive: true });
+  });
+  completeTutorial(game);
+  completeTutorial(game, '84');
+  const read = () => game.read('42');
+  const interact = i => respond(i, app, scope, game);
+  const controls = card => card.components.flatMap(row => row.components);
+  const click = (card, label) => ({ ...button, customId: controls(card).find(item => item.label === label).custom_id });
+  const press = (card, label) => interact(click(card, label));
+  const open = async () => press(await press(await interact(input), '居民與案件'), '到鎮上散步');
+  const before = read();
+  const card = await open();
+  assert.equal(read().version, before.version);
+  const answer = click(card, '替牠扶好粉筆');
+  assert.equal(await interact({ ...answer, user: { id: '84' } }), undefined);
+  const result = await interact(answer);
+  assert.match(result.content, /耳尖畫了一道線/);
+  assert.match((await interact(answer)).content, /已處理/);
+  assert.match((await press(card, '蹲下來比一比')).content, /進度已更新/);
+  game.close();
+  now++;
+  game = openGame(file, () => now);
+  const next = await open();
+  assert.match(next.content, /「沒踮腳」底下/);
+  const replay = { ...input, isChatInputCommand: () => false, isStringSelectMenu: () => true,
+    customId: controls(next).find(item => item.options).custom_id, values: ['chalk'] };
+  assert.equal(await interact({ ...replay, values: ['boot'] }), undefined);
+  const remembered = await interact(replay);
+  assert.match(remembered.content, /耳尖畫了一道線/);
+  assert.match((await press(remembered, '沿街走走')).content, /鬆掉的那一級/);
+  assert.match((await press(next, '渡口 · 新')).content, /左腳先上岸/);
+  assert.deepEqual(read().profile, { ...before.profile, walks: { chalk: 0 } });
+  assert.deepEqual(game.read('84').profile, before.profile);
+  assert.equal(read().version, before.version + 1);
+});
+
 test('the theatre waybill and purse case share checks and payment but keep evidence separate', async t => {
   const directory = mkdtempSync(join(tmpdir(), 'honey-'));
   const file = join(directory, 'test.sqlite');

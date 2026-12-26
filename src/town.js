@@ -8,6 +8,8 @@ import { companions } from './companion-stories.js';
 import { isPetTalk } from './companions.js';
 import { attributes } from './character.js';
 import { chapters } from './achievements.js';
+import { districts } from './street-stories.js';
+import { streetScene } from './town-walks.js';
 import { unlockedNotes } from './field-notes.js';
 import { avatars } from './first-night.js';
 import { isMarketSale } from './market.js';
@@ -38,6 +40,7 @@ pages.add('theater');
 pages.add('character');
 pages.add('notes');
 pages.add('honey');
+for (const key of Object.keys(districts)) pages.add(`street-${key}`);
 for (const key of Object.keys(chapters)) pages.add(`marks-${key}`);
 for (const key of Object.keys(courts)) {
   pages.add(`crown-${key}`);
@@ -112,7 +115,9 @@ export async function respond(interaction, appId, { guildId, channelId }, game) 
       await interaction.deferUpdate();
       return showCard(interaction, game.read(player), action.replace('-again-', '-'));
     }
-    if (action?.startsWith('confirm-avatar-')) {
+    if (/^walk-[a-z]+-[a-z]+-[01]$/.test(action)) {
+      if (!Object.hasOwn(districts, action.split('-')[1])) return;
+    } else if (action?.startsWith('confirm-avatar-')) {
       value = action.slice('confirm-avatar-'.length);
       if (!Object.hasOwn(avatars, value)) return;
       action = 'avatar';
@@ -124,6 +129,13 @@ export async function respond(interaction, appId, { guildId, channelId }, game) 
       !action?.startsWith('story-') && !action?.startsWith('pet-') && !action?.startsWith('show-') &&
       !action?.startsWith('build-') && !action?.startsWith('note-') && !action?.startsWith('honey-') && !/^title-[a-z]+-off$/.test(action) &&
       !/^house-upgrade-[2-5]$/.test(action)) return;
+  } else if (interaction.isStringSelectMenu() && /^reread-[a-z]+$/.test(action)) {
+    const key = action.slice(7);
+    const state = game.read(player);
+    if (state.profile?.stage !== 'complete' || !Object.hasOwn(districts, key) ||
+      interaction.values.length !== 1 || !Object.hasOwn(streetScene(state.profile, key).menu, interaction.values[0])) return;
+    await interaction.deferUpdate();
+    return showCard(interaction, state, `street-${key}-${interaction.values[0]}`);
   } else if (interaction.isStringSelectMenu() && /^title-[a-z]+$/.test(action)) {
     if (!Object.hasOwn(chapters, action.slice(6)) || interaction.values.length !== 1 || !/^[0-9]$/.test(interaction.values[0])) return;
     action += `-${interaction.values[0]}`;
@@ -170,6 +182,7 @@ export async function respond(interaction, appId, { guildId, channelId }, game) 
   await interaction.deferUpdate();
   const result = game.apply(player, version, action, value);
   let page = 'home';
+  if (action.startsWith('walk-')) page = action.replace('walk-', 'street-').slice(0, -2);
   if (action.startsWith('honey-')) page = 'honey';
   if (action.startsWith('title-') && Object.hasOwn(chapters, action.split('-')[1])) page = `marks-${action.split('-')[1]}`;
   if (action.startsWith('wish-')) page = `album-${action.split('-')[1]}`;
