@@ -20,7 +20,7 @@ import { fieldScene, unlockedNotes } from './field-notes.js';
 import { album, crownTrips, wishLine } from './relics.js';
 import { itinerary, visitPage } from './itinerary.js';
 import { achievementPage, chapters } from './achievements.js';
-import { frameTheme } from './card-frame.js';
+import { buttonIcon, frameTheme } from './card-frame.js';
 
 export const cardPrefix = 'duskbell:v2:';
 
@@ -70,7 +70,8 @@ function expeditionScene(profile, day, page, tariff) {
 
   const room = roomFor(expedition);
   const court = courts[expedition.court ?? 'heart'];
-  const lines = [`-# 出發日 ${expedition.day}　·　此趟已付入陵費`];
+  const lines = [];
+  if (expedition.day !== day) lines.push(`-# 出發日 ${expedition.day}　·　此趟已付入陵費`);
   if (profile.companion) lines.push(`同行　${companions[profile.companion].name}`);
   switch (expedition.phase) {
     case 'approach':
@@ -95,8 +96,9 @@ function expeditionScene(profile, day, page, tariff) {
       const full = maxHealth + (expedition.bonuses?.health ?? 0);
       const healing = breadHealing + (expedition.bonuses?.healing ?? 0);
       const intent = court === courts.heart ? turn.intent : turn.alternate ?? turn.intent;
-      lines.push(`**第 ${expedition.round + 1} 回合**　生命 ${expedition.health}/${full}　｜　${court.guard} ${expedition.enemyHealth}/${guardHealth}`,
-        `守衛意圖　${intent}`);
+      lines.push(`**第 ${expedition.round + 1} 回合**`,
+        `♥ 生命 ${expedition.health}/${full}`, `⚔ ${court.guard} ${expedition.enemyHealth}/${guardHealth}`,
+        `> **守衛意圖**　${intent}`);
       if (expedition.detail) lines.push(expedition.detail);
       const actions = [['heart-attack', '攻擊'], ['heart-defend', '防禦']];
       if (profile.bread > 0 && expedition.health < full) {
@@ -180,7 +182,7 @@ export function renderCard(player, state, page = 'home', history = [], preview) 
     return `${cardPrefix}${player}:${version}:${action}${dated ? `:${day}` : ''}`;
   };
   const button = (action, label, style = ButtonStyle.Primary) => ({
-    type: ComponentType.Button, style, custom_id: id(action), label
+    type: ComponentType.Button, style, custom_id: id(action), label, ...buttonIcon(action)
   });
   const select = (action, placeholder, options) => row({
     type: ComponentType.StringSelect, custom_id: id(action), placeholder,
@@ -406,7 +408,12 @@ export function renderCard(player, state, page = 'home', history = [], preview) 
     const court = courts[run?.court ?? 'heart'];
     art.scene = run && court.sceneActs.includes(run.act ?? 1) ? court.scene : adventure.scene;
     lines.push(...adventure.lines);
-    if (adventure.actions.length) components.push(row(...adventure.actions.map(([action, label]) => button(action, label))));
+    const options = adventure.actions.map(([action, label]) => button(action, label));
+    if (run?.phase === 'investigate' && options.some(item => item.label.length > 7)) {
+      components.push(...options.map(item => row(item)));
+    } else if (run?.phase === 'fight') {
+      components.push(row(...options.slice(0, 2)), ...options.slice(2).map(item => row(item)));
+    } else if (options.length) components.push(row(...options));
     if (adventure.tip) {
       lines.push(...adventure.tip.lines);
       components.push(row(secondary(adventure.tip.action, adventure.tip.label), secondary(`quiet-${adventure.key}`, '先照原路走')));

@@ -30,12 +30,8 @@ export function frameTheme(page, profile, adventure) {
     status: run.phase === 'fight' ? undefined : `🕯️ 火把 ×${profile.torch}　│　♥ 生命 ${maxHealth + (run.bonuses?.health ?? 0)}` };
 }
 
-function decorate(row) {
-  return { ...row, components: row.components.map(button => {
-    const action = button.custom_id.split(':')[3];
-    const name = buttons[action];
-    return name ? { ...button, emoji: { name } } : button;
-  }) };
+export function buttonIcon(action) {
+  return buttons[action] ? { emoji: { name: buttons[action] } } : {};
 }
 
 // Keep all text and controls in the same native frame, including when no attachments are available.
@@ -64,7 +60,7 @@ export function framedReply(card, media = {}, legacy = false) {
   if (body.length) parts.push(text(body.join('\n')));
   if (status) footer.unshift(`**${status}**`);
   if (footer.length) parts.push(rule(), text(footer.join('\n')));
-  parts.push(...card.components.map(decorate));
+  parts.push(...card.components);
   return {
     flags: MessageFlags.IsComponentsV2, allowedMentions: card.allowedMentions,
     ...(legacy && { content: null, embeds: [] }),

@@ -32,6 +32,12 @@ test('all 32 rooms retain a distinct court frame, heading, status and playable c
         assert.ok(body.content.includes(phase === 'approach' ? room.approach : phase === 'investigate' ? room.clue : '生命 7/12'));
         assert.match(stats.content, /168 銀/);
         assert.ok(rows.every(row => row.type === Type.ActionRow));
+        assert.equal(rows.at(-1).components[0].emoji.name, '🎒');
+        if (phase === 'approach') assert.deepEqual(rows[0].components.map(b => b.emoji.name), ['⚔️', '🔎']);
+        if (phase === 'fight') assert.ok(body.content.includes(`生命 7/12\n⚔ ${courts[court].guard} 12/14`));
+        if (phase === 'investigate' && Math.max(room.bypass.length, room.decoy.length) > 7) {
+          assert.equal(rows[0].components.length, 1);
+        }
         assert.deepEqual(rows.flatMap(row => row.components.map(c => c.custom_id)),
           card.components.flatMap(row => row.components.map(c => c.custom_id)));
       }
