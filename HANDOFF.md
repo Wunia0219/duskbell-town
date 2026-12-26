@@ -2,7 +2,7 @@
 
 [玩法與數值](docs/Duskbell-Game-Design-v3.md) · [V3 企劃 PDF](docs/Duskbell-Game-Design-v3.pdf) · [六頁圖冊](docs/mockups/duskbell-guide.pdf) · [製圖規則與十張原圖](docs/art-direction.md)
 
-**第一個可玩目標是讓同一名旅人走完第一晚，隔天能繼續。** 目前的[城鎮入口](src/town.js)支援指定頻道的私人卡片與敲鐘按鈕。以下是待實作內容。舊試玩程式與模擬資料都不列為執行依賴。
+**第一個可玩目標是讓同一名旅人走完第一晚，隔天能繼續。** [城鎮入口](src/town.js)使用私人卡片和 SQLite 存檔。以下是第一晚的驗收流程。舊試玩程式與模擬資料都不列為執行依賴。
 
 ## 第一晚怎麼驗收
 

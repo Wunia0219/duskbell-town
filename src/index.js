@@ -1,4 +1,6 @@
+import { mkdirSync } from 'node:fs';
 import { Client, Events, GatewayIntentBits, PermissionFlagsBits, Routes } from 'discord.js';
+import { openGame } from './store.js';
 import { readScope, checkIdentity, respond, town } from './town.js';
 
 const appId = process.env.DUSKBELL_APP_ID?.trim();
@@ -17,7 +19,7 @@ function fail(error) {
 async function ready() {
   checkIdentity(appId, client.application.id);
   const channel = await client.channels.fetch(channelId);
-  if (!channel || channel.guildId !== guildId || !channel.isTextBased() ||
+  if (!channel || channel.guildId !== guildId || !channel.isTextBased() || channel.isThread() ||
       !channel.permissionsFor(client.user)?.has(PermissionFlagsBits.ViewChannel)) {
     throw new Error('測試頻道無法使用');
   }
@@ -27,8 +29,12 @@ async function ready() {
     await client.destroy();
     return;
   }
+  const dataDir = new URL('../data/', import.meta.url);
+  mkdirSync(dataDir, { recursive: true });
+  const database = new URL(`${appId}-${guildId}.sqlite`, dataDir);
+  const game = openGame(database);
   client.on(Events.InteractionCreate, i => {
-    respond(i, appId, scope).catch(error => console.warn('互動失敗', error.code ?? error.name));
+    respond(i, appId, scope, game).catch(error => console.warn('互動失敗', error.code ?? error.name));
   });
   console.log('暮鐘鎮測試入口在線', appId, guildId, channelId);
 }
