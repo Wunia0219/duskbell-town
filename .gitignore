@@ -6,12 +6,28 @@ node_modules/
 data/
 coverage/
 
-# Local community drafts and mockups
-/HANDOFF.md
+# Local drafts, notes and generated files
 /docs/Duskbell-Game-Design-v1.md
 /docs/Duskbell-Game-Design-v1.pdf
 /docs/Duskbell-Friends-Preview-v1.pdf
-/docs/art-direction.md
 /docs/decisions.md
 /docs/local-setup.md
-/docs/mockups/
+/docs/archive/
+/tmp/pdfs/
+
+# Override local draft exclusions for the handoff and approved references.
+!/HANDOFF.md
+!/docs/art-direction.md
+!/docs/mockups/
+/docs/mockups/*
+!/docs/mockups/duskbell-guide.pdf
+!/docs/mockups/kings-full.png
+!/docs/mockups/kings-portraits.png
+!/docs/mockups/selo-dialogue.png
+!/docs/mockups/selo-tomb.png
+!/docs/mockups/wanshi-dialogue.png
+!/docs/mockups/wanshi-tomb.png
+!/docs/mockups/xiache-dialogue.png
+!/docs/mockups/xiache-tomb.png
+!/docs/mockups/youran-dialogue.png
+!/docs/mockups/youran-tomb.png
