@@ -698,6 +698,55 @@ test('an old private quote refreshes at 05:00 before the sale and shows the cott
   assert.equal(findButton(housing, '確認入住溫馨小屋 · 1,000 銀'), undefined);
 });
 
+test('the theatre waybill and purse case share checks and payment but keep evidence separate', async t => {
+  const directory = mkdtempSync(join(tmpdir(), 'honey-'));
+  const file = join(directory, 'test.sqlite');
+  let now = Date.parse('2026-12-27T04:59:59.999+08:00');
+  let game = openGame(file, () => now);
+  t.after(() => {
+    game.close();
+    rmSync(directory, { recursive: true });
+  });
+  completeTutorial(game);
+  completeTutorial(game, '84');
+  const interact = i => respond(i, app, scope, game);
+  const press = (card, label) => interact({ ...button, customId:
+    card.components.flatMap(row => row.components).find(item => item.label === label).custom_id });
+  const read = () => game.read('42');
+  const act = action => game.apply('42', read().version, action);
+  for (const step of ['report', 'return', 'hide', 'net']) assert.equal(act(`honey-${step}`).receipt, undefined);
+  const rumor = await press(await press(await interact(input), '居民與案件'), '王冠上的蜂蜜');
+  assert.doesNotMatch(rumor.content, /紙王冠|抄寫員|呱呱/);
+  const witness = await press(rumor, '問昨晚送貨的船夫 · 查證 1 次');
+  assert.match(witness.content, /證詞.*天亮/);
+  act('case-accept');
+  act('case-witness');
+  assert.match(act('honey-slip').notice, /額度已用完/);
+  assert.equal(read().profile.honey.slip, undefined);
+  now++;
+  const market = await press(await interact(input), '去市集');
+  const proof = await press(await press(market, '劇院貨單'), '向市集調閱原單 · 查證 1 次');
+  assert.match(proof.content, /物證.*紙王冠一百頂/);
+  assert.equal(read().profile.purseCase.evidence, undefined);
+  const hidden = await press(proof, '先收起副本');
+  assert.match(hidden.content, /說明副本的下落/);
+  assert.equal(act('honey-report').receipt, undefined);
+  assert.equal(read().profile.balance, 174);
+  game.close();
+  game = openGame(file, () => now);
+  const resumed = await press(await press(await interact(input), '繼續查案'), '王冠上的蜂蜜');
+  const ready = await press(resumed, '陪他送回副本');
+  const result = await press(ready, '更正貨單並交差 · +30 銀');
+  assert.match(result.content, /領銜主演「呱呱」/);
+  assert.match((await press(ready, '更正貨單並交差 · +30 銀')).content, /已處理/);
+  act('case-evidence');
+  assert.match(act('case-report').notice, /額度已用完/);
+  assert.equal(read().profile.balance, 204);
+  assert.equal(game.read('84').profile.honey, undefined);
+  const seated = await press(await press(result, '愚者之夜'), '入席');
+  assert.match(seated.content, /你捏著那張署名海報/);
+});
+
 test('the private resident card separates rumor, statement, evidence and settlement', async t => {
   let now = Date.parse('2026-12-27T04:59:59.999+08:00');
   const game = openGame(':memory:', () => now);

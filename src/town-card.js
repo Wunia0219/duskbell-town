@@ -20,6 +20,7 @@ import { fieldScene, unlockedNotes } from './field-notes.js';
 import { album, crownTrips, wishLine } from './relics.js';
 import { itinerary, visitPage } from './itinerary.js';
 import { achievementPage, chapters } from './achievements.js';
+import { honeyScene } from './honey.js';
 import { buttonIcon, frameTheme } from './card-frame.js';
 
 export const cardPrefix = 'duskbell:v2:';
@@ -284,6 +285,7 @@ export function renderCard(player, state, page = 'home', history = [], preview) 
         `全賣 ${profile.materials} 份 · +${profile.materials * quote.material} 銀`));
       components.push(row(...sales));
     }
+    components.push(row(secondary('honey', '劇院貨單')));
     components.push(row(button('produce', '賣生活產物'), secondary('housing', '住宅'),
       secondary('home', '回到城鎮'), secondary('bag', '角色與背包')));
   } else if (inTown && (page === 'notes' || page.startsWith('notes-'))) {
@@ -291,7 +293,9 @@ export function renderCard(player, state, page = 'home', history = [], preview) 
     lines.push(...scene.lines);
     if (scene.actions.length) components.push(row(...scene.actions.map(([action, label]) => button(action, label))));
     if (Object.keys(scene.menu).length) components.push(select('journal', '翻閱手記', scene.menu));
-    components.push(row(secondary('life', '回到生活'), secondary('home', '回到城鎮')));
+    const links = [secondary('life', '回到生活'), secondary('home', '回到城鎮')];
+    if (profile.notes?.pot !== undefined) links.unshift(secondary('honey', '劇院貨單'));
+    components.push(row(...links));
   } else if (page === 'life' && inTown) {
     const life = lifeState(profile, day);
     const remaining = dailyLifeActions - life.used;
@@ -340,11 +344,18 @@ export function renderCard(player, state, page = 'home', history = [], preview) 
       } else lines.push(`還差 ${(next.price - profile.balance).toLocaleString('en-US')} 銀。`);
     }
     components.push(row(secondary('market', '去市集'), secondary('home', '回到城鎮')));
+  } else if (page === 'honey' && inTown) {
+    const scene = honeyScene(profile, day, tariff);
+    art.scene = 'theater';
+    lines.push(...scene.lines);
+    for (const [action, label] of scene.actions) components.push(row(button(action, label)));
+    components.push(row(secondary('notes', '生活手記'), secondary('theater', '愚者之夜')));
+    components.push(row(secondary('residents', '居民與案件'), secondary('home', '回到城鎮')));
   } else if (page === 'residents' && inTown) {
     const scene = residentScene(profile, day, tariff);
     lines.push(...scene.lines);
     if (scene.actions.length) components.push(row(...scene.actions.map(([action, label]) => button(action, label))));
-    components.push(row(secondary('home', '回到城鎮')));
+    components.push(row(secondary('honey', '王冠上的蜂蜜'), secondary('home', '回到城鎮')));
   } else if (inTown && (page === 'theater' || page.startsWith('playbill-'))) {
     const scene = theaterScene(profile, day, page.slice('playbill-'.length));
     art.scene = 'theater';

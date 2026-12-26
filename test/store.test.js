@@ -30,6 +30,28 @@ function finishTutorial(game, id = player) {
   return game.apply(id, state.version, 'report');
 }
 
+test('a fishing note can add a free annotation after the direct theatre settlement', t => {
+  let now = Date.parse('2026-12-25T12:00:00+08:00');
+  const game = openGame(':memory:', () => now);
+  t.after(() => game.close());
+  finishTutorial(game);
+  const act = action => game.apply(player, game.read(player).version, action);
+  for (const action of ['honey-slip', 'honey-boat', 'life-fish', 'life-fish', 'life-fish']) assert.ok(act(action).receipt);
+  assert.match(act('honey-report').notice, /額度已用完/);
+  now += 86400000;
+  const closed = act('honey-report');
+  assert.equal(closed.receipt.silver, 30);
+  assert.equal(closed.profile.honey.hidden, undefined);
+  act('life-fish');
+  const note = act('note-pot-0');
+  const annotated = act('honey-net');
+  assert.ok(annotated.profile.honey.net);
+  assert.deepEqual(annotated.profile.life, note.profile.life);
+  assert.deepEqual(annotated.profile.investigations, note.profile.investigations);
+  assert.equal(annotated.profile.balance, 204);
+  for (const action of ['honey-net', 'honey-hide', 'honey-report']) assert.equal(act(action).receipt, undefined);
+});
+
 test('housing upgrades bind to one address at a time and retain the full purchase cost', t => {
   const game = openGame(':memory:');
   t.after(() => game.close());

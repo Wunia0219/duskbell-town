@@ -1,7 +1,7 @@
 import { activeExpedition, change, commissionAvailable, prices, settleCommission } from './first-night.js';
 
 const caseName = '一袋銀幣的兩種版本';
-const dailyInvestigations = 2;
+export const dailyInvestigations = 2;
 const rumor = '酒館傳說，啵啵的店昨晚少了十袋銀幣。啵啵說，她只找不到一袋。';
 const leads = {
   witness: {
@@ -17,6 +17,12 @@ const resolution = '錢袋從鬆動的隔板滑進櫃底。啵啵核對封記後
 
 export function investigationsUsed(profile, day) {
   return profile.investigations?.day === day ? profile.investigations.count : 0;
+}
+
+export function investigate(profile, day, update, label) {
+  const used = investigationsUsed(profile, day);
+  if (used >= dailyInvestigations) return { notice: '今日的深入查證額度已用完。台灣時間 05:00 更新。' };
+  return change({ ...profile, investigations: { day, count: used + 1 }, ...update }, label);
 }
 
 export function advanceCase(profile, action, day, tariff = prices) {
@@ -38,10 +44,7 @@ export function advanceCase(profile, action, day, tariff = prices) {
   if (!Object.hasOwn(leads, leadId)) return null;
   const lead = leads[leadId];
   if (file[leadId]) return { notice: `已記下${lead.name}，可以直接重讀。` };
-  const used = investigationsUsed(profile, day);
-  if (used >= dailyInvestigations) return { notice: '今日的深入查證額度已用完。台灣時間 05:00 更新。' };
-  return change({ ...profile, investigations: { day, count: used + 1 },
-    purseCase: { ...file, [leadId]: { day } } }, `查證　${lead.name}`);
+  return investigate(profile, day, { purseCase: { ...file, [leadId]: { day } } }, `查證　${lead.name}`);
 }
 
 export function residentScene(profile, day, tariff = prices) {

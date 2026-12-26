@@ -11,10 +11,12 @@ import { advanceCharacter } from './character.js';
 import { answerNote } from './field-notes.js';
 import { switchWish } from './relics.js';
 import { wearTitle } from './achievements.js';
+import { advanceHoney } from './honey.js';
 
 function advanceGame({ profile, day, quote, tariff }, action, value, random) {
   if (action.startsWith('wish-')) return switchWish(profile, action, day);
   if (action.startsWith('title-')) return wearTitle(profile, action);
+  if (action.startsWith('honey-')) return advanceHoney(profile, action, day, tariff);
   if (action.startsWith('note-')) return answerNote(profile, action);
   if (action.startsWith('build-')) return advanceCharacter(profile, action);
   if (action.startsWith('show-')) return advanceTheater(profile, action, day, value);

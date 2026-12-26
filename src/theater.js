@@ -77,6 +77,10 @@ export function theaterScene(profile, day, replay) {
       actions.push(['show-enter', '入席']);
     } else if (current.phase === 'seated') {
       lines.push('**入席**', play.opening);
+      if (key === 'honey' && profile.honey?.closed) lines.push('你捏著那張署名海報，決定先不告訴啵啵。');
+      else if (key === 'honey' && profile.honey?.hidden && !profile.honey.returned) {
+        lines.push('抄寫員在後排朝你招手，指了指你口袋裡的副本。');
+      }
       actions.push(['show-rise', '看向舞臺']);
     } else if (current.phase === 'turn') {
       lines.push('**異變**', play.turn);
