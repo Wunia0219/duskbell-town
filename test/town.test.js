@@ -323,6 +323,27 @@ test('trail choices survive a 05:00 restart, stay private and never charge for r
   const { encounters, ...rest } = read().profile;
   assert.deepEqual({ ...rest, encounters: skipped.profile.encounters }, skipped.profile);
   assert.equal(encounters.heart.warm.choice, 0);
+  const empty = await press(await interact(reply), '梅花');
+  assert.match(empty.content, /梅花沿途見聞 · 0\/20/);
+  assert.doesNotMatch(empty.content, /暖夠了|半張船票/);
+  const dock = await press(await press(empty, '探索梅花王陵'), '確認再入陵 · 6 銀');
+  assert.match(dock.content, /半張船票/);
+  const ticket = await press(dock, '停下來看看');
+  assert.equal(game.apply('42', read().version, 'trail-heart-cup-0').receipt, undefined);
+  const resting = await press(ticket, '① 把手也伸進去');
+  const combat = await press(await press(resting, '繼續探索'), '回合戰鬥');
+  assert.match(combat.content, /生命 14\/14/);
+  let current = combat;
+  for (const step of ['攻擊', '防禦', '攻擊', '攻擊', '防禦', '攻擊']) current = await press(current, step);
+  const club = await press(current, '翻開梅花見聞');
+  assert.match(club.content, /梅花沿途見聞 · 1\/20/);
+  assert.match(club.content, /回合戰鬥[\s\S]*背風的平臺/);
+  const heart = await press(club, '紅心');
+  assert.match(heart.content, /紅心沿途見聞 · 2\/20/);
+  assert.equal(heart.frame.accent_color, book.frame.accent_color);
+  assert.notEqual(heart.frame.accent_color, club.frame.accent_color);
+  assert.deepEqual(read().profile.encounters.heart, encounters.heart);
+  assert.equal(read().profile.trips.count, 2);
   assert.deepEqual(game.read('84').profile, other.profile);
 });
 
