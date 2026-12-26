@@ -5,7 +5,7 @@ import { encounters, chooseEncounter, drawEncounter, encounterBook, trailScene }
 import { advanceRedHeart } from '../src/red-heart.js';
 import { renderCard } from '../src/town-card.js';
 import { framedReply } from '../src/card-frame.js';
-import { courtProgress } from '../src/courts.js';
+import { courtProgress, courts } from '../src/courts.js';
 
 const day = '2026-12-27';
 const base = { stage: 'complete', name: '旅人', balance: 174, bread: 2, torch: 2, materials: 2,
@@ -20,6 +20,25 @@ const checkCard = (profile, page) => {
   assert.equal(new Set(ids).size, ids.length);
   return card;
 };
+
+test('all four journals have distinct scenes and reveal them gradually over the first five acts', () => {
+  assert.deepEqual(Object.keys(encounters), Object.keys(courts));
+  const titles = new Set();
+  for (const stories of Object.values(encounters)) {
+    const counts = [0, 0, 0, 0, 0];
+    for (const [id, [act, title, intro, rest, look]] of Object.entries(stories)) {
+      assert.match(id, /^[a-z]+$/);
+      counts[act - 1]++;
+      assert.ok(!titles.has(title), title);
+      titles.add(title);
+      assert.ok([title, intro, ...rest, ...look].every(value => value.trim().length));
+      assert.notEqual(rest[0], look[0]);
+      assert.notEqual(rest[1], look[1]);
+    }
+    assert.deepEqual(counts, [5, 5, 4, 3, 3]);
+  }
+  assert.equal(titles.size, 80);
+});
 
 for (const [key, stories] of Object.entries(encounters)) {
   const enter = key === 'heart' ? 'heart-enter' : `heart-enter-${key}`;

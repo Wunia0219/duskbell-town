@@ -3,8 +3,11 @@ import { courts } from './courts.js';
 import { heartEncounters } from './heart-encounters.js';
 import { clubEncounters } from './club-encounters.js';
 import { spadeEncounters } from './spade-encounters.js';
+import { diamondEncounters } from './diamond-encounters.js';
 
-export const encounters = { heart: heartEncounters, club: clubEncounters, spade: spadeEncounters };
+export const encounters = {
+  heart: heartEncounters, club: clubEncounters, spade: spadeEncounters, diamond: diamondEncounters
+};
 const benefits = ['本趟戰鬥生命上限 +2，進場時補滿', '本趟和平調查可直接讀到通行線索'];
 const hasStory = (key, id) => Object.hasOwn(encounters, key) && Object.hasOwn(encounters[key], id);
 

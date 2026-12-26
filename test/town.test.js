@@ -344,6 +344,41 @@ test('trail choices survive a 05:00 restart, stay private and never charge for r
   assert.notEqual(heart.frame.accent_color, club.frame.accent_color);
   assert.deepEqual(read().profile.encounters.heart, encounters.heart);
   assert.equal(read().profile.trips.count, 2);
+  now += 86_400_000;
+  const colors = new Set([heart.frame.accent_color, club.frame.accent_color]);
+  for (const [suit, title, action, puzzle] of [
+    ['黑桃', '比人高的門環', '② 瞧瞧磚頭底下', '在碟裡放塊餅乾'],
+    ['方塊', '查無此貓', '② 去翻「虎」那一格', '把書放進藍線那格']
+  ]) {
+    const overview = await press(await interact(input), '四王遺夢');
+    const journal = await press(await press(overview, '沿途見聞'), suit);
+    assert.ok(journal.content.includes(`${suit}沿途見聞 · 0/20`));
+    assert.ok(!journal.content.includes(title));
+    colors.add(journal.frame.accent_color);
+    const lobby = await press(journal, `探索${suit}王陵`);
+    const enter = controls(lobby).find(c => c.label?.startsWith('確認再入陵'));
+    const start = await press(lobby, enter.label);
+    const choiceCard = await press(start, '停下來看看');
+    assert.ok(choiceCard.content.includes(title));
+    const choice = click(choiceCard, action);
+    assert.equal(await interact({ ...choice, user: { id: '84' } }), undefined);
+    const result = await interact(choice);
+    assert.match((await interact(choice)).content, /已處理/);
+    const investigation = await press(await press(result, '繼續探索'), '和平調查');
+    const savedBook = await press(await press(investigation, puzzle), `翻開${suit}見聞`);
+    assert.ok(savedBook.content.includes(`${suit}沿途見聞 · 1/20`));
+    assert.ok(savedBook.content.includes(title));
+    assert.equal(savedBook.frame.accent_color, journal.frame.accent_color);
+  }
+  assert.equal(colors.size, 4);
+  game.close();
+  game = openGame(file, () => now, () => 0);
+  assert.equal(read().profile.trips.count, 2);
+  const records = read().profile.encounters;
+  assert.deepEqual(records.heart, encounters.heart);
+  assert.equal(records.club.fare.choice, 0);
+  assert.equal(records.spade.latch.choice, 1);
+  assert.equal(records.diamond.index.choice, 1);
   assert.deepEqual(game.read('84').profile, other.profile);
 });
 
