@@ -23,6 +23,7 @@ import { achievementPage, chapters } from './achievements.js';
 import { honeyScene } from './honey.js';
 import { walkIndex, streetScene } from './town-walks.js';
 import { districts } from './street-stories.js';
+import { encounters, trailScene, encounterBook } from './encounters.js';
 import { buttonIcon, frameTheme } from './card-frame.js';
 
 export const cardPrefix = 'duskbell:v2:';
@@ -197,6 +198,7 @@ export function renderCard(player, state, page = 'home', history = [], preview) 
   const components = [];
   const art = { avatar: profile?.avatar };
   const adventure = profile?.stage === 'complete' && expeditionScene(profile, day, page, tariff);
+  const trail = trailScene(adventure?.expedition);
   const inTown = profile?.stage === 'complete' && !adventure?.expedition;
 
   if (profile?.balance !== undefined) {
@@ -384,6 +386,18 @@ export function renderCard(player, state, page = 'home', history = [], preview) 
     const back = [secondary('home', '回到城鎮')];
     if (scene.reading) back.unshift(secondary('theater', '今日節目單'));
     components.push(row(...back));
+  } else if (inTown && page.startsWith('chronicle-') && Object.hasOwn(encounters, page.split('-')[1])) {
+    const [, key, id] = page.split('-');
+    const scene = encounterBook(profile, key, id);
+    lines.push(...scene.lines);
+    for (const [action, label] of scene.actions) components.push(row(button(action, label)));
+    if (Object.keys(scene.menu).length) components.push(select(`entries-${key}`, '翻閱已帶回的見聞', scene.menu));
+    if (Object.keys(encounters).length > 1) {
+      components.push(row(...Object.keys(encounters).map(other => ({
+        ...secondary(`chronicle-${other}`, courts[other].suit), disabled: other === key
+      }))));
+    }
+    components.push(row(button(visitPage(key), `探索${courts[key].suit}王陵`), secondary('tombs', '四王遺夢'), secondary('home', '回到城鎮')));
   } else if (page === 'tombs' && inTown) {
     lines.push('### 四王遺夢', '四座王陵共用每日兩趟。選好目的地後，確認出發才扣款。');
     for (const [key, court] of Object.entries(courts)) {
@@ -395,7 +409,9 @@ export function renderCard(player, state, page = 'home', history = [], preview) 
       lines.push(`**${court.name} · ${court.king}**　研究 ${research}/31　已讀 ${readActs}/8　${status}`);
       components.push(row(button(visit, `探索${court.suit}王陵`), secondary(prefix, `${court.suit}遺夢錄`)));
     }
-    const navigation = [secondary('home', '回到城鎮')];
+    const lastCourt = profile.expedition?.court;
+    const archive = Object.hasOwn(encounters, lastCourt) ? lastCourt : 'heart';
+    const navigation = [secondary(`chronicle-${archive}`, '沿途見聞'), secondary('home', '回到城鎮')];
     if (hasStorybook(profile)) lines.push('三十二幕已收齊。奶油把四本薄冊裝訂成了《四王遺夢》。');
     if (hasFourCrowns(profile)) {
       lines.push('紙偶從名冊裡探出頭。「四頂都到了？跟我來，該敲鐘了。」');
@@ -433,6 +449,10 @@ export function renderCard(player, state, page = 'home', history = [], preview) 
     const back = [secondary('tombs', '四王遺夢'), secondary('home', '回到城鎮')];
     if (page !== book.prefix) back.unshift(secondary(book.prefix, '回遺夢錄'));
     components.push(row(...back));
+  } else if (page === 'trail' && trail) {
+    lines.push(...trail.lines);
+    for (const [action, label] of trail.actions) components.push(row(button(action, label)));
+    components.push(row(secondary('home', '繼續探索')));
   } else if (adventure) {
     const run = adventure.expedition;
     const court = courts[run?.court ?? 'heart'];
@@ -444,6 +464,11 @@ export function renderCard(player, state, page = 'home', history = [], preview) 
     } else if (run?.phase === 'fight') {
       components.push(row(...options.slice(0, 2)), ...options.slice(2).map(item => row(item)));
     } else if (options.length) components.push(row(...options));
+    if (trail) {
+      const [, title] = encounters[run.court][run.encounter];
+      lines.push(`-# 沿途見聞　〈${title}〉`);
+      components.push(row(secondary('trail', run.encounterChoice === undefined ? '停下來看看' : '回看剛才的選擇')));
+    }
     if (adventure.tip) {
       lines.push(...adventure.tip.lines);
       components.push(row(secondary(adventure.tip.action, adventure.tip.label), secondary(`quiet-${adventure.key}`, '先照原路走')));
@@ -527,6 +552,11 @@ export function renderCard(player, state, page = 'home', history = [], preview) 
           if (profile.expedition.result === 'success') {
             lines.push(profile.expedition.rewards);
             const key = profile.expedition.court ?? 'heart';
+            if (profile.encounters?.[key]?.[profile.expedition.encounter] && encounters[key]?.[profile.expedition.encounter]) {
+              const [, title] = encounters[key][profile.expedition.encounter];
+              lines.push(`-# 〈${title}〉已收進「四王遺夢」的沿途見聞。`);
+              components.push(row(secondary(`chronicle-${key}`, `翻開${courts[key].suit}見聞`)));
+            }
             if (profile.expedition.newCrown ?? (courtProgress(profile, key).research === crownResearch &&
               profile.catalog.includes(`${courts[key].suit}王冠`))) {
               art.scene = `crown-${key}`;

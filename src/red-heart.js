@@ -6,6 +6,7 @@ import { discoveries } from './investigation.js';
 import { accompany, availableSkills } from './companions.js';
 import { companions } from './companion-stories.js';
 import { expeditionBonuses } from './character.js';
+import { drawEncounter, logEncounter } from './encounters.js';
 
 export const maxHealth = 12;
 export const guardHealth = 14;
@@ -51,7 +52,7 @@ function finish(profile, detail, status, day) {
   }
   expedition.rewards = rewards.join('、');
   return change({
-    ...result.profile, expedition, materials: profile.materials + materialsPerClear, catalog
+    ...logEncounter(result.profile, expedition, day), expedition, materials: profile.materials + materialsPerClear, catalog
   }, `${detail}　${expedition.rewards}`);
 }
 
@@ -127,6 +128,8 @@ export function advanceRedHeart(profile, action, day, tariff = prices, random = 
     const act = nextRedHeartAct(courtProgress(profile, court).research);
     const { profile: traveler, gain } = accompany(departure.profile, day);
     const run = { phase: 'approach', day, court, act, bonuses: expeditionBonuses(profile), drops: rollRelics(random) };
+    const encounter = drawEncounter(profile, court, act, random);
+    if (encounter) run.encounter = encounter;
     const joined = gain ? `，${companions[profile.companion].name}親密 +${gain}` : '';
     const firstVisits = { ...profile.firstVisits };
     firstVisits[court] ??= court === 'heart' ? profile.departureDay ?? day : day;
@@ -147,7 +150,8 @@ export function advanceRedHeart(profile, action, day, tariff = prices, random = 
         '說明來意，問出了通行的訣竅');
     case 'heart-investigate':
       if (expedition.phase !== 'approach') return null;
-      return change({ ...profile, expedition: { ...expedition, phase: 'investigate' } }, `在${room.room}展開調查`);
+      return change({ ...profile, expedition: { ...expedition, phase: 'investigate',
+        ...(expedition.encounterChoice === 1 && { observed: true }) } }, `在${room.room}展開調查`);
     case 'heart-observe':
       if (expedition.phase !== 'investigate' || expedition.observed) return null;
       return change({ ...profile, expedition: { ...expedition, observed: true } }, `記下${room.room}的通行線索`);

@@ -10,6 +10,7 @@ import { attributes } from './character.js';
 import { chapters } from './achievements.js';
 import { districts } from './street-stories.js';
 import { streetScene } from './town-walks.js';
+import { encounters } from './encounters.js';
 import { unlockedNotes } from './field-notes.js';
 import { avatars } from './first-night.js';
 import { isMarketSale } from './market.js';
@@ -40,6 +41,8 @@ pages.add('theater');
 pages.add('character');
 pages.add('notes');
 pages.add('honey');
+pages.add('trail');
+for (const key of Object.keys(encounters)) pages.add(`chronicle-${key}`);
 for (const key of Object.keys(districts)) pages.add(`street-${key}`);
 for (const key of Object.keys(chapters)) pages.add(`marks-${key}`);
 for (const key of Object.keys(courts)) {
@@ -115,7 +118,10 @@ export async function respond(interaction, appId, { guildId, channelId }, game) 
       await interaction.deferUpdate();
       return showCard(interaction, game.read(player), action.replace('-again-', '-'));
     }
-    if (/^walk-[a-z]+-[a-z]+-[01]$/.test(action)) {
+    if (/^(trail|recall)-[a-z]+-[a-z]+-[01]$/.test(action)) {
+      const [, key, id] = action.split('-');
+      if (!Object.hasOwn(encounters, key) || !Object.hasOwn(encounters[key], id)) return;
+    } else if (/^walk-[a-z]+-[a-z]+-[01]$/.test(action)) {
       if (!Object.hasOwn(districts, action.split('-')[1])) return;
     } else if (action?.startsWith('confirm-avatar-')) {
       value = action.slice('confirm-avatar-'.length);
@@ -129,6 +135,14 @@ export async function respond(interaction, appId, { guildId, channelId }, game) 
       !action?.startsWith('story-') && !action?.startsWith('pet-') && !action?.startsWith('show-') &&
       !action?.startsWith('build-') && !action?.startsWith('note-') && !action?.startsWith('honey-') && !/^title-[a-z]+-off$/.test(action) &&
       !/^house-upgrade-[2-5]$/.test(action)) return;
+  } else if (interaction.isStringSelectMenu() && /^entries-[a-z]+$/.test(action)) {
+    const key = action.slice(8);
+    const state = game.read(player);
+    const [id] = interaction.values;
+    if (interaction.values.length !== 1 || !Object.hasOwn(encounters, key) || !Object.hasOwn(encounters[key], id) ||
+      !state.profile?.encounters?.[key]?.[id]) return;
+    await interaction.deferUpdate();
+    return showCard(interaction, state, `chronicle-${key}-${id}`);
   } else if (interaction.isStringSelectMenu() && /^reread-[a-z]+$/.test(action)) {
     const key = action.slice(7);
     const state = game.read(player);
@@ -182,6 +196,8 @@ export async function respond(interaction, appId, { guildId, channelId }, game) 
   await interaction.deferUpdate();
   const result = game.apply(player, version, action, value);
   let page = 'home';
+  if (action.startsWith('trail-')) page = 'trail';
+  if (action.startsWith('recall-')) page = action.replace('recall-', 'chronicle-').slice(0, -2);
   if (action.startsWith('walk-')) page = action.replace('walk-', 'street-').slice(0, -2);
   if (action.startsWith('honey-')) page = 'honey';
   if (action.startsWith('title-') && Object.hasOwn(chapters, action.split('-')[1])) page = `marks-${action.split('-')[1]}`;

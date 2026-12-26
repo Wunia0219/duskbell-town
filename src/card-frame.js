@@ -24,13 +24,14 @@ export function frameTheme(page, profile, adventure) {
   }
   const run = adventure?.expedition;
   const visit = adventure?.key ?? (run && (run.court ?? 'heart'));
-  const journal = /^(?:story|album|crown)(?:-(heart|club|spade|diamond))?(?:-|$)/.exec(page);
+  const journal = /^(?:story|album|crown|chronicle)(?:-(heart|club|spade|diamond))?(?:-|$)/.exec(page);
   const key = visit ?? (journal && (journal[1] ?? 'heart')) ??
     (['ready', 'tomb', 'report'].includes(profile?.stage) ? 'heart' : undefined);
   const [suit, color] = palette[key] ?? ['✦', 0xb59566];
   if (!visit) return { color, suit };
   if (!run) return { color, suit, heading: courts[visit].name };
-  const stage = { approach: '抵達', fight: '回合戰鬥', investigate: run.observed ? '通行線索' : '和平調查' }[run.phase];
+  const stage = { approach: page === 'trail' && run.encounter ? '沿途見聞' : '抵達',
+    fight: '回合戰鬥', investigate: run.observed ? '通行線索' : '和平調查' }[run.phase];
   const chapter = '一二三四五六七八'[(run.act ?? 1) - 1];
   return { color, suit, heading: courts[visit].name,
     subtitle: `第${chapter}幕 · ${roomFor(run).room}　／　${stage}`,

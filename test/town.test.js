@@ -257,11 +257,80 @@ test('title selection is private, idempotent and free across card and SQLite res
   assert.doesNotMatch((await interact(input)).content, /〔鐘聲又響了〕/);
 });
 
+test('trail choices survive a 05:00 restart, stay private and never charge for reading or writing in town', async t => {
+  const directory = mkdtempSync(join(tmpdir(), 'red-trail-'));
+  const file = join(directory, 'test.sqlite');
+  let now = Date.parse('2026-12-27T04:59:59.999+08:00');
+  let game = openGame(file, () => now, () => 0);
+  t.after(() => {
+    game.close();
+    rmSync(directory, { recursive: true });
+  });
+  completeTutorial(game);
+  completeTutorial(game, '84');
+  const other = game.read('84');
+  const read = () => game.read('42');
+  const interact = event => respond(event, app, scope, game);
+  const controls = card => card.components.flatMap(row => row.components);
+  const click = (card, label) => ({ ...button, customId: controls(card).find(c => c.label === label).custom_id });
+  const press = (card, label) => interact(click(card, label));
+  const depart = async () => press(await press(await interact(input), '再探紅心王陵'), '確認再入陵 · 6 銀');
+  const arrived = await depart();
+  const trail = await press(arrived, '停下來看看');
+  assert.match(trail.content, /空出來的半張凳子/);
+  const choice = click(trail, '② 低頭看看凳底');
+  assert.equal(await interact({ ...choice, user: { id: '84' } }), undefined);
+  const decided = await interact(choice);
+  assert.match(decided.content, /銀兔正推著/);
+  assert.match((await interact(choice)).content, /已處理/);
+  assert.match((await press(trail, '① 坐到乾淨那頭')).content, /進度已更新/);
+  const held = read();
+  game.close();
+  now++;
+  game = openGame(file, () => now, () => 0);
+  const resumed = await press(await interact(input), '回看剛才的選擇');
+  assert.match(resumed.content, /銀兔正推著/);
+  assert.deepEqual(read().profile, held.profile);
+  const clue = await press(await press(resumed, '繼續探索'), '和平調查');
+  assert.match(clue.content, /等第三聲喀噠/);
+  const door = click(clue, '等第三聲喀噠，推開維修門');
+  const victory = await interact(door);
+  const saved = read();
+  assert.equal(saved.profile.encounters.heart.bench.day, saved.day);
+  assert.match((await interact(door)).content, /已處理/);
+  const book = await press(victory, '翻開紅心見聞');
+  assert.match(book.content, /銀兔正推著/);
+  assert.match(book.content, /紅心沿途見聞 · 1\/20/);
+  const menu = controls(book).find(c => c.options);
+  const select = { ...input, isChatInputCommand: () => false, isStringSelectMenu: () => true,
+    customId: menu.custom_id, values: ['bench'] };
+  assert.equal(await interact({ ...select, values: ['warm'] }), undefined);
+  assert.equal(await interact({ ...select, user: { id: '84' } }), undefined);
+  assert.match((await interact(select)).content, /低頭看看凳底/);
+  assert.deepEqual(read(), saved);
+  const second = await depart();
+  assert.match(second.content, /爐邊的石頭/);
+  const search = await press(second, '和平調查');
+  const observed = await press(search, '觀察停擺順序');
+  await press(observed, '等第三聲喀噠，推開維修門');
+  const skipped = read();
+  const hub = await press(await interact(input), '四王遺夢');
+  const later = await press(hub, '沿途見聞');
+  assert.match(later.content, /現在可以補寫一次/);
+  const reply = click(later, '① 捧著暖暖手');
+  assert.match((await interact(reply)).content, /暖夠了/);
+  assert.match((await interact(reply)).content, /已處理/);
+  const { encounters, ...rest } = read().profile;
+  assert.deepEqual({ ...rest, encounters: skipped.profile.encounters }, skipped.profile);
+  assert.equal(encounters.heart.warm.choice, 0);
+  assert.deepEqual(game.read('84').profile, other.profile);
+});
+
 test('private wish cards retain two drops after reopening, rollover and replay without leaking between players', async t => {
   const directory = mkdtempSync(join(tmpdir(), 'relics-'));
   const filename = join(directory, 'test.sqlite');
   let now = Date.parse('2026-12-27T04:59:59.999+08:00');
-  const rolls = [0.61, 0, 0.99, 0.99];
+  const rolls = [0.61, 0, 0.99, 0.99, 0];
   let game = openGame(filename, () => now, () => rolls.shift());
   t.after(() => {
     game.close();
