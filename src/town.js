@@ -1,6 +1,14 @@
 import {
   LabelBuilder, MessageFlags, ModalBuilder, SlashCommandBuilder, TextInputBuilder, TextInputStyle
 } from 'discord.js';
+import { cardArt } from './card-art.js';
+import { courts } from './courts.js';
+import { companions } from './companion-stories.js';
+import { isPetTalk } from './companions.js';
+import { attributes } from './character.js';
+import { unlockedNotes } from './field-notes.js';
+import { avatars } from './first-night.js';
+import { isMarketSale } from './market.js';
 import { cardPrefix, renderCard } from './town-card.js';
 
 export function readScope(env) {
@@ -19,9 +27,23 @@ export function checkIdentity(expected, actual) {
   }
 }
 
-const pages = new Set(['home', 'bag', 'market', 'red-heart', 'life', 'produce']);
-const selections = new Set(['avatar', 'mask', 'origin']);
-const storyActions = new Set(['enroll', 'enter', 'clear', 'report']);
+const pages = new Set(['home', 'bag', 'market', 'red-heart', 'life', 'produce', 'housing', 'residents', 'story', 'story-ending']);
+pages.add('tombs');
+pages.add('finale');
+pages.add('dinner');
+pages.add('friends');
+pages.add('theater');
+pages.add('character');
+pages.add('notes');
+for (const key of Object.keys(courts)) {
+  pages.add(`crown-${key}`);
+  if (key === 'heart') continue;
+  pages.add(`visit-${key}`);
+  pages.add(`story-${key}`);
+  pages.add(`story-${key}-ending`);
+}
+const selections = new Set(['mask', 'origin']);
+const townActions = new Set(['enroll', 'enter', 'clear', 'report', 'house-buy']);
 const marketActions = new Set(['buy-bread', 'buy-torch', 'sell-one', 'sell-all']);
 
 function nameModal(customId) {
@@ -33,6 +55,18 @@ function nameModal(customId) {
   );
 }
 
+async function showCard(interaction, state, page, history, preview) {
+  const { art, ...card } = renderCard(interaction.user.id, state, page, history, preview);
+  const images = await cardArt(art, interaction.message?.attachments);
+  try {
+    return await interaction.editReply({ ...card, ...images });
+  } catch (error) {
+    // The game action has already been recorded. Retry only the display.
+    if (!images.embeds.length || ![40005, 50013, 50035].includes(error.code)) throw error;
+    return interaction.editReply({ ...card, embeds: [], attachments: [] });
+  }
+}
+
 export async function respond(interaction, appId, { guildId, channelId }, game) {
   if (!appId || !guildId || !channelId || interaction.applicationId !== appId ||
       interaction.guildId !== guildId || interaction.channelId !== channelId || interaction.channel?.isThread()) return;
@@ -40,36 +74,76 @@ export async function respond(interaction, appId, { guildId, channelId }, game) 
   const player = interaction.user.id;
   if (interaction.isChatInputCommand()) {
     if (interaction.commandName !== town.name) return;
-    return interaction.reply({
-      flags: MessageFlags.Ephemeral,
-      ...renderCard(player, game.read(player))
-    });
+    await interaction.deferReply({ flags: MessageFlags.Ephemeral });
+    return showCard(interaction, game.read(player));
   }
 
   if (!interaction.customId?.startsWith(cardPrefix)) return;
-  const [owner, rawVersion, cardAction, extra] = interaction.customId.slice(cardPrefix.length).split(':');
+  const [owner, rawVersion, cardAction, cardDay, extra] = interaction.customId.slice(cardPrefix.length).split(':');
   const version = Number(rawVersion);
   if (owner !== player || extra !== undefined || !/^\d+$/.test(rawVersion ?? '') || !Number.isSafeInteger(version)) return;
+  if (cardDay !== undefined && (!(isMarketSale(cardAction) || isPetTalk(cardAction) || cardAction.startsWith('show-') || cardAction.startsWith('heart-enter')) ||
+      !/^\d{4}-\d{2}-\d{2}$/.test(cardDay))) return;
 
   let action = cardAction;
-  let value;
+  let value = cardDay;
   if (interaction.isButton()) {
     if (action === 'open-name') {
       const state = game.read(player);
       if (state.version === version && !state.profile) {
         return interaction.showModal(nameModal(`${cardPrefix}${player}:${version}:name`));
       }
-      return interaction.update(renderCard(player, state));
+      await interaction.deferUpdate();
+      return showCard(interaction, game.read(player));
     }
     if (pages.has(action)) {
-      const history = action === 'bag' ? game.receipts(player) : [];
-      return interaction.update(renderCard(player, game.read(player), action, history));
+      await interaction.deferUpdate();
+      const history = action === 'bag' || action.startsWith('crown-') ? game.receipts(player) : [];
+      return showCard(interaction, game.read(player), action, history);
     }
-    if (action?.startsWith('clue-')) {
+    if (/^story(?:-club|-spade|-diamond)?-again-(history|loss|secret)$/.test(action)) {
+      await interaction.deferUpdate();
+      return showCard(interaction, game.read(player), action.replace('-again-', '-'));
+    }
+    if (action?.startsWith('confirm-avatar-')) {
+      value = action.slice('confirm-avatar-'.length);
+      if (!Object.hasOwn(avatars, value)) return;
+      action = 'avatar';
+    } else if (action?.startsWith('clue-')) {
       value = action.slice('clue-'.length);
       action = 'clue';
-    } else if (!storyActions.has(action) && !marketActions.has(action) &&
-      !action?.startsWith('heart-') && !action?.startsWith('life-')) return;
+    } else if (!townActions.has(action) && !marketActions.has(action) &&
+      !action?.startsWith('heart-') && !action?.startsWith('life-') && !action?.startsWith('case-') &&
+      !action?.startsWith('story-') && !action?.startsWith('pet-') && !action?.startsWith('show-') &&
+      !action?.startsWith('build-') && !action?.startsWith('note-') && !/^house-upgrade-[2-5]$/.test(action)) return;
+  } else if (interaction.isStringSelectMenu() && action === 'journal') {
+    const state = game.read(player);
+    if (interaction.values.length !== 1 || !state.profile || !unlockedNotes(state.profile).includes(interaction.values[0])) return;
+    await interaction.deferUpdate();
+    return showCard(interaction, state, `notes-${interaction.values[0]}`);
+  } else if (interaction.isStringSelectMenu() && action === 'allocate') {
+    if (interaction.values.length !== 1 || !Object.hasOwn(attributes, interaction.values[0])) return;
+    action = `build-add-${interaction.values[0]}`;
+  } else if (interaction.isStringSelectMenu() && action === 'playbill') {
+    if (interaction.values.length !== 1 || !/^[a-z]+-[01]$/.test(interaction.values[0])) return;
+    const state = game.read(player);
+    if (!Object.hasOwn(state.profile?.playbills ?? {}, interaction.values[0])) return;
+    await interaction.deferUpdate();
+    return showCard(interaction, state, `playbill-${interaction.values[0]}`);
+  } else if (interaction.isStringSelectMenu() && action === 'friend') {
+    if (interaction.values.length !== 1 || !Object.hasOwn(companions, interaction.values[0])) return;
+    await interaction.deferUpdate();
+    return showCard(interaction, game.read(player), `friend-${interaction.values[0]}`);
+  } else if (interaction.isStringSelectMenu() && /^story(?:-club|-spade|-diamond)?-revisit$/.test(action)) {
+    if (interaction.values.length !== 1 || !/^[1-8]$/.test(interaction.values[0])) return;
+    await interaction.deferUpdate();
+    return showCard(interaction, game.read(player), action.replace('revisit', `act-${interaction.values[0]}`));
+  } else if (interaction.isStringSelectMenu() && (action === 'preview-avatar' || action === 'avatar')) {
+    if (interaction.values.length !== 1 || !Object.hasOwn(avatars, interaction.values[0])) return;
+    await interaction.deferUpdate();
+    const state = game.read(player);
+    const preview = state.version === version && state.profile?.stage === 'avatar' ? interaction.values[0] : undefined;
+    return showCard(interaction, state, 'home', [], preview);
   } else if (interaction.isStringSelectMenu() && selections.has(action)) {
     if (interaction.values.length !== 1) return;
     [value] = interaction.values;
@@ -83,7 +157,17 @@ export async function respond(interaction, appId, { guildId, channelId }, game) 
   const result = game.apply(player, version, action, value);
   let page = 'home';
   if (marketActions.has(action)) page = 'market';
-  if (action === 'heart-enter' && !result.receipt) page = 'red-heart';
+  if (action.startsWith('heart-enter') && !result.receipt) page = action === 'heart-enter' ? 'red-heart' : action.replace('heart-enter-', 'visit-');
   if (action.startsWith('life-')) page = action.startsWith('life-sell-') ? 'produce' : 'life';
-  return interaction.editReply(renderCard(player, result, page));
+  if (action.startsWith('house-')) page = 'housing';
+  if (action.startsWith('case-')) page = 'residents';
+  if (action.startsWith('pet-')) page = `friend-${action.split('-')[1]}`;
+  if (action.startsWith('show-')) page = 'theater';
+  if (action.startsWith('build-')) page = 'character';
+  if (action.startsWith('note-')) page = `notes-${action.split('-')[1]}`;
+  if (action.startsWith('story-')) {
+    page = action.replace(/-reply-[a-z]+$/, '').replace('-read-', '-act-').replace('-finish', '-ending');
+    if (action === 'story-finale' || action === 'story-dinner') page = action.slice('story-'.length);
+  }
+  return showCard(interaction, result, page);
 }

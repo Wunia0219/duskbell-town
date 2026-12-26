@@ -1,12 +1,34 @@
 import { DatabaseSync } from 'node:sqlite';
 import { advance, gameDay } from './first-night.js';
 import { advanceLife } from './life.js';
+import { isMarketSale, marketQuote, tariffFor } from './market.js';
 import { advanceRedHeart } from './red-heart.js';
+import { advanceStory } from './courts.js';
+import { advanceCase } from './residents.js';
+import { advanceCompanion, isPetTalk } from './companions.js';
+import { advanceTheater } from './theater.js';
+import { advanceCharacter } from './character.js';
+import { answerNote } from './field-notes.js';
 
-function advanceGame(profile, action, value, day) {
-  if (action.startsWith('heart-')) return advanceRedHeart(profile, action, day);
-  if (action.startsWith('life-')) return advanceLife(profile, action, day);
-  return advance(profile, action, value, day);
+function advanceGame({ profile, day, quote, tariff }, action, value) {
+  if (action.startsWith('note-')) return answerNote(profile, action);
+  if (action.startsWith('build-')) return advanceCharacter(profile, action);
+  if (action.startsWith('show-')) return advanceTheater(profile, action, day, value);
+  if (isPetTalk(action) && value !== day) {
+    return { notice: '已經過了早上五點。今天想陪哪一位夥伴？請重新選擇，這次還沒用掉額度。' };
+  }
+  if (isMarketSale(action) && value !== day) {
+    return { notice: '收購報價已更新，請確認下方的新價格後再出售。' };
+  }
+  if (action.startsWith('heart-enter') && value !== day && (value !== undefined || tariff.min > 0)) {
+    return { notice: '今天的入陵費已更新，請重新確認後再出發。' };
+  }
+  if (action.startsWith('heart-')) return advanceRedHeart(profile, action, day, tariff);
+  if (action.startsWith('life-')) return advanceLife(profile, action, day, quote);
+  if (action.startsWith('case-')) return advanceCase(profile, action, day, tariff);
+  if (action.startsWith('pet-')) return advanceCompanion(profile, action, day);
+  if (action.startsWith('story-')) return advanceStory(profile, action, day);
+  return advance(profile, action, value, day, quote);
 }
 
 export function openGame(filename, now = Date.now) {
@@ -31,6 +53,7 @@ export function openGame(filename, now = Date.now) {
       balance INTEGER,
       UNIQUE (player, version, action, choice)
     );
+    CREATE INDEX IF NOT EXISTS receipts_progress ON receipts(player, action, day);
   `);
 
   const load = db.prepare('SELECT version, profile FROM saves WHERE player = ?');
@@ -51,10 +74,22 @@ export function openGame(filename, now = Date.now) {
     WHERE player = ? AND silver != 0 ORDER BY version DESC LIMIT 5
   `);
 
-  function read(player, day = gameDay(now())) {
+  // Count receipts rather than inventory: sold goods and old saves still count,
+  // and a replay cannot advance tomorrow's price tier a second time.
+  const priorActivities = db.prepare(`
+    SELECT count(*) AS total FROM receipts
+    WHERE player = ? AND day < ? AND action IN (
+      'enter', 'heart-enter', 'heart-enter-club', 'heart-enter-spade', 'heart-enter-diamond',
+      'life-gather', 'life-fish', 'life-craft'
+    )
+  `);
+
+  function read(player) {
+    const day = gameDay(now());
     const row = load.get(player);
-    return row ? { day, version: row.version, profile: JSON.parse(row.profile) }
-      : { day, version: 0, profile: null };
+    const tariff = tariffFor(priorActivities.get(player, day).total);
+    return { day, tariff, quote: marketQuote(day, tariff), version: row?.version ?? 0,
+      profile: row ? JSON.parse(row.profile) : null };
   }
 
   function apply(player, expectedVersion, action, value) {
@@ -69,7 +104,7 @@ export function openGame(filename, now = Date.now) {
       if (previous) {
         result = { ...state, receipt: previous, notice: '這個動作已處理。' };
       } else if (expectedVersion === state.version) {
-        const next = advanceGame(state.profile, action, value, state.day);
+        const next = advanceGame(state, action, value);
         if (next?.profile) {
           const version = state.version + 1;
           save.run(player, version, JSON.stringify(next.profile));

@@ -1,7 +1,22 @@
 import { ButtonStyle, ComponentType, escapeMarkdown } from 'discord.js';
-import { activeExpedition, avatars, clues, dailyTrips, masks, origins, prices, tripsUsed } from './first-night.js';
+import {
+  activeExpedition, avatars, clues, dailyTrips, masks, origins, prices, residence, tripsUsed
+} from './first-night.js';
 import { dailyLifeActions, lifeJobs, lifeProducts, lifeState, masteryLimit } from './life.js';
-import { breadHealing, guardHealth, guardTurn, maxHealth } from './red-heart.js';
+import { isMarketSale } from './market.js';
+import { breadHealing, guardHealth, guardTurn, maxHealth, salveHealing } from './red-heart.js';
+import { crownClueResearch, crownResearch, nextRedHeartAct, redHeartActs,
+  redHeartResearchCap } from './red-heart-story.js';
+import { canDine, courts, courtProgress, hasFourCrowns, hasStorybook, roomFor } from './courts.js';
+import { alternateEndings, branches } from './alternate-endings.js';
+import { discoveries } from './investigation.js';
+import { residentScene } from './residents.js';
+import { companions } from './companion-stories.js';
+import { availableSkills, companionScene, isPetTalk } from './companions.js';
+import { program, theaterScene } from './theater.js';
+import { earnedToday, dailyExperienceLimit } from './progression.js';
+import { characterScene, expeditionBonuses, levelAt } from './character.js';
+import { fieldScene, unlockedNotes } from './field-notes.js';
 
 export const cardPrefix = 'duskbell:v2:';
 
@@ -20,51 +35,142 @@ function produceStock(stock) {
   return Object.entries(lifeProducts).map(([id, item]) => `${item.name} ×${stock[id] ?? 0}`).join('　');
 }
 
-function redHeartScene(profile, day, preview) {
+function expeditionScene(profile, day, page, tariff) {
   const expedition = activeExpedition(profile);
   if (!expedition) {
-    if (!preview) return null;
-    const lines = ['### 再探紅心王陵', '目的地是永夜雙兔王陵的紅心工坊。發條守衛擋在路上，可交戰或循線索繞過。',
-      `確認出發會花 ${prices.entry} 銀與今日 1 趟。倒下或撤退會結束本趟。`];
+    const key = page === 'red-heart' ? 'heart' : page.match(/^visit-(club|spade|diamond)$/)?.[1];
+    if (!key) return null;
+    const court = courts[key];
+    const room = roomFor({ court: key, act: nextRedHeartAct(courtProgress(profile, key).research) });
+    const lines = [`### ${key === 'heart' ? '再探' : '探索'}${court.suit}王陵`, `目的地　${court.name} · ${room.room}`,
+      `可迎戰${court.guard}，或找出通行線索。成功探索會推進${court.suit}研究。`,
+      `確認出發會花 ${tariff.entry} 銀與今日 1 趟。倒下或撤退會結束本趟。`];
+    if (profile.companion) lines.push(`同行　${companions[profile.companion].name} · 每趟親密 +5，上限 1,000。`);
+    const boosts = expeditionBonuses(profile);
+    lines.push(`出發準備　攻擊 +${boosts.power} · 生命 +${boosts.health}${boosts.hint ? ' · 可看提示' : ''}${boosts.negotiate ? ' · 可交涉' : ''}`);
     if (tripsUsed(profile, day) >= dailyTrips) {
       lines.push('今日的王陵趟次已用完。台灣時間 05:00 補滿兩趟。');
-      return { lines, actions: [] };
+      return { lines, scene: court.scene, actions: [] };
     }
-    if (profile.balance < prices.entry) {
+    if (profile.balance < tariff.entry) {
       lines.push('銀幣不足，無法支付入陵費。');
-      return { lines, actions: [] };
+      return { lines, scene: court.scene, actions: [] };
     }
-    return { lines, actions: [['heart-enter', `確認再入陵 · ${prices.entry} 銀`]] };
+    const entry = key === 'heart' ? 'heart-enter' : `heart-enter-${key}`;
+    return { lines, scene: court.scene, actions: [[entry, `確認再入陵 · ${tariff.entry} 銀`]] };
   }
 
-  const lines = ['### 繼續探索 · 紅心工坊', `出發日 ${expedition.day}　｜　此趟已付入陵費`];
+  const room = roomFor(expedition);
+  const court = courts[expedition.court ?? 'heart'];
+  const lines = [`### 繼續探索 · ${room.room}`, `出發日 ${expedition.day}　｜　此趟已付入陵費`];
+  if (profile.companion) lines.push(`同行　${companions[profile.companion].name}`);
   switch (expedition.phase) {
     case 'approach':
-      lines.push('發條守衛堵在工坊門口。它每走三步，右臂就會停一下。牆邊有塊鬆動的銘牌。');
+      lines.push(room.approach);
       return { lines, expedition, actions: [['heart-fight', '回合戰鬥'], ['heart-investigate', '和平調查']] };
     case 'investigate':
       if (!expedition.observed) {
-        lines.push('銘牌畫著三格齒輪。最後一格的齒輪下面，有道細得像裂縫的門。');
-        return { lines, expedition, actions: [['heart-observe', '觀察停擺順序']] };
+        lines.push(room.search);
+        const label = room === redHeartActs[0] ? '觀察停擺順序' : '查閱通行線索';
+        const actions = [['heart-observe', label]];
+        if (expedition.bonuses?.negotiate) actions.push(['heart-negotiate', '向守衛打聽通行方法']);
+        return { lines, expedition, actions };
       }
-      lines.push('守衛右臂停下時，維修門的門閂也會鬆開。你可以等第三聲喀噠響起再推門。');
-      return { lines, expedition, actions: [['heart-door', '等第三聲喀噠，推開維修門']] };
+      lines.push(room.search, room.clue);
+      if (expedition.negotiated) lines.push(`**守衛指的路**　${room.bypass}`);
+      else if (expedition.bonuses?.hint) lines.push(`**觀察筆記**　你劃掉了「${room.decoy}」，這和線索對不上。`);
+      const answers = [['heart-door', room.bypass], ['heart-wrong', room.decoy]];
+      if (expedition.act % 2 === 0) answers.reverse();
+      return { lines, expedition, actions: answers };
     case 'fight': {
-      lines.push(`**第 ${expedition.round + 1} 回合**　生命 ${expedition.health}/${maxHealth}　｜　發條守衛 ${expedition.enemyHealth}/${guardHealth}`,
-        `守衛意圖　${guardTurn(expedition.round).intent}`);
+      const turn = guardTurn(expedition.round, expedition.bonuses);
+      const full = maxHealth + (expedition.bonuses?.health ?? 0);
+      const healing = breadHealing + (expedition.bonuses?.healing ?? 0);
+      const intent = court === courts.heart ? turn.intent : turn.alternate ?? turn.intent;
+      lines.push(`**第 ${expedition.round + 1} 回合**　生命 ${expedition.health}/${full}　｜　${court.guard} ${expedition.enemyHealth}/${guardHealth}`,
+        `守衛意圖　${intent}`);
       if (expedition.detail) lines.push(expedition.detail);
       const actions = [['heart-attack', '攻擊'], ['heart-defend', '防禦']];
-      if (profile.bread > 0 && expedition.health < maxHealth) {
-        actions.push(['heart-bread', `吃黑麥麵包 · 最多回復 ${breadHealing}（剩 ${profile.bread}）`]);
+      if (profile.bread > 0 && expedition.health < full) {
+        actions.push(['heart-bread', `吃黑麥麵包 · 最多回復 ${healing}（剩 ${profile.bread}）`]);
       }
-      return { lines, expedition, actions };
+      if (profile.life?.stock?.salve && expedition.health < full) {
+        actions.push(['heart-salve', `抹藥膏 · 最多回復 ${salveHealing}（剩 ${profile.life.stock.salve}）`]);
+      }
+      const assists = expedition.assist ? [] : availableSkills(profile);
+      if (assists.length) lines.push('-# 每場可請夥伴援護一次，與你一起攻擊。減傷只在當回合生效。');
+      if (expedition.assist) lines.push(`本場已用過「${expedition.assist}」。`);
+      return { lines, expedition, actions, assists };
     }
   }
 }
 
-export function renderCard(player, state, page = 'home', history = []) {
-  const { day, profile, version, receipt, notice } = state;
-  const id = action => `${cardPrefix}${player}:${version}:${action}`;
+function journal(profile, page) {
+  const key = page.match(/^story-(club|spade|diamond)/)?.[1] ?? 'heart';
+  const { suit, king, acts, ending, intro, greeting, portrait, replies } = courts[key];
+  const prefix = key === 'heart' ? 'story' : `story-${key}`;
+  const { readActs: read = 0, endingDay, research, bookmarks = {}, reply } = courtProgress(profile, key);
+  const actions = [];
+  const revisit = {};
+  const branch = page.slice(prefix.length + 1);
+  if (endingDay && (branch === 'ending' || Object.hasOwn(bookmarks, branch))) {
+    const main = branch === 'ending';
+    const story = main ? ending : alternateEndings[key][branch];
+    const lines = [`### ${suit}結局 · ${story.title}`, ...story.memory];
+    if (main) lines.push(`**${suit}王陵主線已完成**　圓滿`);
+    else {
+      lines.push(`**${branches[branch]}**`);
+      actions.push([`${prefix}-ending`, '回到圓滿結局']);
+    }
+    lines.push('薄冊裡還夾著幾張散頁。想從哪裡再看一次？');
+    for (const [id, label] of Object.entries(branches)) {
+      if (id === branch) continue;
+      const option = alternateEndings[key][id];
+      const action = bookmarks[id] ? `${prefix}-again-${id}` : `${prefix}-${id}`;
+      actions.push([action, `${label} · ${bookmarks[id] ? '重讀〈' + option.title + '〉' : option.choice}`]);
+    }
+    return { lines, actions, revisit, prefix };
+  }
+  const number = Number(page.match(/-act-([1-8])$/)?.[1]);
+  const act = number <= read ? acts[number - 1] : undefined;
+  const lines = act ? [`### 第 ${number} 幕 · ${act.title}`, ...act.memory] : [
+    `### ${suit}遺夢錄 · ${king}`, `已讀 ${read}/${acts.length} 幕　｜　${suit}研究 ${research}/${redHeartResearchCap}`,
+    greeting
+  ];
+  if (!act) {
+    if (Object.hasOwn(replies, reply)) {
+      const [choice, response] = replies[reply];
+      lines.push(`**你**　${choice}`, response);
+    }
+    lines.push('-# 可以換個回答，不影響結局。', intro, '-# 每次成功探索增加 1 點研究，依序解鎖各幕。');
+    for (let i = 0; i < read; i++) revisit[i + 1] = `第 ${i + 1} 幕 · ${acts[i].title}`;
+    if (profile.catalog.includes(`${suit}王冠`)) lines.push(`圖鑑已登錄${suit}王冠。`);
+    else if (research >= crownClueResearch) {
+      lines.push(`已發現王冠線索。再完成 ${crownResearch - research} 趟${suit}探索可登錄王冠。`);
+    }
+  }
+  const next = acts[read];
+  if (next) {
+    const threshold = redHeartActs[read].threshold;
+    if (research >= threshold) actions.push([`${prefix}-read-${read + 1}`, `閱讀第 ${read + 1} 幕 · ${next.title}`]);
+    else {
+      lines.push(`第 ${read + 1} 幕〈${next.title}〉需 ${threshold} 點${suit}研究，目前 ${research} 點。`);
+      actions.push(key === 'heart' ? ['red-heart', '再探紅心王陵'] : [`visit-${key}`, `探索${suit}王陵`]);
+    }
+  } else if (endingDay) actions.push([`${prefix}-ending`, `重讀${suit}結局`]);
+  else actions.push([`${prefix}-finish`, `閱讀${suit}結局`]);
+  let scene;
+  if (!act) scene = portrait;
+  else if (number === 4) scene = `fourth-${key}`;
+  return { lines, actions, revisit, prefix, scene, replies: act ? undefined : replies, reply };
+}
+
+export function renderCard(player, state, page = 'home', history = [], preview) {
+  const { day, quote, tariff = prices, profile, version, receipt, notice } = state;
+  const id = action => {
+    const dated = isMarketSale(action) || isPetTalk(action) || action.startsWith('show-') || action.startsWith('heart-enter');
+    return `${cardPrefix}${player}:${version}:${action}${dated ? `:${day}` : ''}`;
+  };
   const button = (action, label, style = ButtonStyle.Primary) => ({
     type: ComponentType.Button, style, custom_id: id(action), label
   });
@@ -76,7 +182,8 @@ export function renderCard(player, state, page = 'home', history = []) {
   const secondary = (action, label) => button(action, label, ButtonStyle.Secondary);
   const lines = ['## 🔔 暮鐘鎮'];
   const components = [];
-  const adventure = profile?.stage === 'complete' && redHeartScene(profile, day, page === 'red-heart');
+  const art = { avatar: profile?.avatar };
+  const adventure = profile?.stage === 'complete' && expeditionScene(profile, day, page, tariff);
   const inTown = profile?.stage === 'complete' && !adventure?.expedition;
 
   if (profile?.balance !== undefined) {
@@ -85,77 +192,221 @@ export function renderCard(player, state, page = 'home', history = []) {
   }
   if (notice) lines.push(notice);
 
-  if (page === 'bag' && profile?.balance !== undefined) {
-    lines.push('### 角色與背包',
+  if ((page === 'bag' || page.startsWith('crown-')) && profile?.balance !== undefined) {
+    lines.push(`### 角色與背包 · Lv.${levelAt(profile.experience)}`,
       `${avatars[profile.avatar]} · ${masks[profile.mask]} · ${origins[profile.origin].name}`,
       `黑麥麵包 ×${profile.bread}　火把 ×${profile.torch}　普通材料 ×${profile.materials}`,
       `${profile.tools.join('、')}　｜　${profile.keepsake}　｜　住處 ${profile.lodging}`,
-      `經驗 ${profile.experience}　｜　紅心研究 ${profile.research}`,
+      `經驗 ${profile.experience}（今日 ${earnedToday(profile, day)}/${dailyExperienceLimit}）　｜　紅心研究 ${profile.research}`,
       `圖鑑 ${profile.catalog.length ? profile.catalog.join('、') : '尚無登錄'}`);
     if (profile.stage === 'complete') lines.push(produceStock(lifeState(profile, day).stock));
+    const owned = Object.keys(courts).filter(key => profile.catalog.includes(`${courts[key].suit}王冠`));
+    if (owned.length) {
+      const selected = owned.find(key => page === `crown-${key}`) ?? owned[0];
+      art.scene = `crown-${selected}`;
+      lines.push(`### ${courts[selected].suit}王冠`, courts[selected].crownNote);
+      if (owned.length > 1) {
+        components.push(row(...owned.map(key => ({
+          ...secondary(`crown-${key}`, `${courts[key].suit}王冠`), disabled: key === selected
+        }))));
+      }
+    }
     if (history.length) lines.push('### 近期銀幣收據', ...history.map(item => `${item.day} · ${receiptLine(item)}`));
+    if (inTown) components.push(row(button('character', '配點與裝備')));
     components.push(row(secondary('home', adventure?.expedition ? '繼續探索' : '回到城鎮')));
+  } else if (page === 'character' && inTown) {
+    const scene = characterScene(profile);
+    lines.push(...scene.lines);
+    if (scene.free) components.push(select('allocate', '選一項屬性加 1 點', Object.fromEntries(scene.options)));
+    const stats = scene.free ? [button('build-preset-battle', '推薦配點 · 戰鬥'), button('build-preset-travel', '推薦配點 · 探索')] : [];
+    if (Object.keys(profile.attributes ?? {}).length) stats.push(secondary('build-reset', '收回全部配點'));
+    if (stats.length) components.push(row(...stats));
+    components.push(row(button('build-wear-battle', '穿上戰鬥裝'), button('build-wear-travel', '穿上探索裝')));
+    const slots = scene.gear.filter(g => g.unlocked).map(g => secondary(`build-toggle-${g.key}`, `換${g.slot}`));
+    if (slots.length) components.push(row(...slots));
+    components.push(row(secondary('bag', '角色與背包'), secondary('tombs', '四王遺夢'), secondary('home', '回到城鎮')));
+  } else if (inTown && (page === 'friends' || page.startsWith('friend-'))) {
+    const target = page.slice('friend-'.length);
+    const key = Object.hasOwn(companions, target) ? target : profile.companion ?? 'slime';
+    const scene = companionScene(profile, day, key);
+    art.scene = `friend-${key}`;
+    lines.push(...scene.lines);
+    const options = Object.fromEntries(Object.entries(companions).map(([id, pet]) => [
+      id, `${pet.name} · ${profile.friends?.[id] ? '親密 ' + profile.friends[id].bond : pet.ready(profile) ? '可結識' : '看線索'}`
+    ]));
+    components.push(select('friend', '翻到另一位夥伴', options));
+    if (scene.choices.length) components.push(row(...scene.choices.map(([action, label, disabled]) =>
+      ({ ...button(action, label), disabled }))));
+    components.push(row(...scene.actions.map(([action, label]) => secondary(action, label)), secondary('home', '回到城鎮')));
   } else if (page === 'market' && inTown) {
     lines.push('### 啵啵的雜貨店', `黑麥麵包 ${prices.bread} 銀／份　｜　火把 ${prices.torch} 銀／份`,
+      `普通材料收購 ${quote.material} 銀／份　｜　台灣時間每日 05:00 更新`,
       `背包　黑麥麵包 ×${profile.bread}　火把 ×${profile.torch}　普通材料 ×${profile.materials}`);
     components.push(row(button('buy-bread', `買麵包 · −${prices.bread} 銀`),
       button('buy-torch', `買火把 · −${prices.torch} 銀`)));
     if (profile.materials) {
-      const sales = [button('sell-one', `賣材料 1 份 · +${prices.material} 銀`)];
+      const sales = [button('sell-one', `賣材料 1 份 · +${quote.material} 銀`)];
       if (profile.materials > 1) sales.push(button('sell-all',
-        `全賣 ${profile.materials} 份 · +${profile.materials * prices.material} 銀`));
+        `全賣 ${profile.materials} 份 · +${profile.materials * quote.material} 銀`));
       components.push(row(...sales));
     }
-    components.push(row(button('produce', '賣生活產物'), secondary('home', '回到城鎮'), secondary('bag', '角色與背包')));
+    components.push(row(button('produce', '賣生活產物'), secondary('housing', '住宅'),
+      secondary('home', '回到城鎮'), secondary('bag', '角色與背包')));
+  } else if (inTown && (page === 'notes' || page.startsWith('notes-'))) {
+    const scene = fieldScene(profile, page.slice(6));
+    lines.push(...scene.lines);
+    if (scene.actions.length) components.push(row(...scene.actions.map(([action, label]) => button(action, label))));
+    if (Object.keys(scene.menu).length) components.push(select('journal', '翻閱手記', scene.menu));
+    components.push(row(secondary('life', '回到生活'), secondary('home', '回到城鎮')));
   } else if (page === 'life' && inTown) {
     const life = lifeState(profile, day);
     const remaining = dailyLifeActions - life.used;
-    const skills = Object.entries(lifeJobs).map(([id, job]) => `${job.name} ${life.mastery[id] ?? 0}`).join('　');
+    const skills = Object.entries(lifeJobs).map(([id, job]) => {
+      const points = life.mastery[id] ?? 0;
+      return `${job.name} ${points} · Lv.${Math.min(50, Math.floor(points / 200) + 1)}${points >= masteryLimit ? ' 宗師' : ''}`;
+    }).join('　');
+    const pending = unlockedNotes(profile).filter(key => profile.notes?.[key] === undefined).length;
     lines.push('### 生活', `今日生活剩 ${remaining}/${dailyLifeActions} 次　｜　台灣時間 05:00 補滿`,
       `背包　${produceStock(life.stock)}`, `熟練度　${skills}　｜　每項上限 ${masteryLimit.toLocaleString('en-US')}`,
       `製作配方　1 份${lifeProducts[lifeJobs.craft.input].name} → 1 份${lifeProducts[lifeJobs.craft.output].name}`,
-      `市集收購　${Object.values(lifeProducts).map(item => `${item.name} ${item.price} 銀／${item.unit}`).join('　')}`);
+      `市集收購　${Object.entries(lifeProducts).map(([id, item]) => `${item.name} ${quote[id]} 銀／${item.unit}`).join('　')}`);
+    lines.push(`藥膏也可以在戰鬥時使用，最多回復 ${salveHealing} 點生命。`);
+    if (pending) lines.push(`手記裡有 ${pending} 件新鮮事，忙完了去看看吧。`);
     if (remaining > 0) {
       components.push(row(...Object.entries(lifeJobs).map(([id, job]) => ({
         ...button(`life-${id}`, job.label), disabled: Boolean(job.input && !life.stock[job.input])
       }))));
     }
-    components.push(row(secondary('market', '去市集'), secondary('home', '回到城鎮')));
+    components.push(row(button('notes', '生活手記'), secondary('market', '去市集'), secondary('home', '回到城鎮')));
   } else if (page === 'produce' && inTown) {
     const { stock } = lifeState(profile, day);
-    lines.push('### 啵啵收購生活產物');
+    lines.push('### 啵啵收購生活產物', '-# 台灣時間每日 05:00 更新');
     for (const [id, item] of Object.entries(lifeProducts)) {
       const count = stock[id] ?? 0;
-      lines.push(`${item.name} ×${count}　｜　${item.price} 銀／${item.unit}`);
+      const price = quote[id];
+      lines.push(`${item.name} ×${count}　｜　${price} 銀／${item.unit}`);
       if (!count) continue;
-      const sales = [button(`life-sell-${id}-one`, `賣${item.name} 1 ${item.unit} · +${item.price} 銀`)];
+      const sales = [button(`life-sell-${id}-one`, `賣${item.name} 1 ${item.unit} · +${price} 銀`)];
       if (count > 1) sales.push(button(`life-sell-${id}-all`,
-        `全賣${item.name} ${count} ${item.unit} · +${count * item.price} 銀`));
+        `全賣${item.name} ${count} ${item.unit} · +${count * price} 銀`));
       components.push(row(...sales));
     }
     components.push(row(secondary('market', '回市集'), secondary('life', '去生活'), secondary('home', '回到城鎮')));
+  } else if (page === 'housing' && inTown) {
+    const { current, next, invested, index } = residence(profile);
+    lines.push('### 住宅', `目前住處　${profile.lodging}　｜　累計房款 ${invested.toLocaleString('en-US')} 銀`,
+      current?.story, '-# 每天可搬一次家，免房租。搬家只需付差額。');
+    if (next) {
+      const price = next.price.toLocaleString('en-US');
+      lines.push(`升級為${next.name}需 ${price} 銀。`);
+      if (profile.moveDay === day) lines.push('今天剛搬過家，明天再來看房吧。');
+      else if (profile.balance >= next.price) {
+        lines.push(`付完房款還剩 ${profile.balance - next.price} 銀。`);
+        components.push(row(button(index ? `house-upgrade-${index + 1}` : 'house-buy', `確認入住${next.name} · ${price} 銀`)));
+      } else lines.push(`還差 ${(next.price - profile.balance).toLocaleString('en-US')} 銀。`);
+    }
+    components.push(row(secondary('market', '去市集'), secondary('home', '回到城鎮')));
+  } else if (page === 'residents' && inTown) {
+    const scene = residentScene(profile, day, tariff);
+    lines.push(...scene.lines);
+    if (scene.actions.length) components.push(row(...scene.actions.map(([action, label]) => button(action, label))));
+    components.push(row(secondary('home', '回到城鎮')));
+  } else if (inTown && (page === 'theater' || page.startsWith('playbill-'))) {
+    const scene = theaterScene(profile, day, page.slice('playbill-'.length));
+    art.scene = 'theater';
+    lines.push(...scene.lines);
+    if (scene.actions.length) components.push(row(...scene.actions.map(([action, label]) => button(action, label))));
+    if (Object.keys(scene.archive).length) components.push(select('playbill', '重讀謝幕後記', scene.archive));
+    const back = [secondary('home', '回到城鎮')];
+    if (scene.reading) back.unshift(secondary('theater', '今日節目單'));
+    components.push(row(...back));
+  } else if (page === 'tombs' && inTown) {
+    lines.push('### 四王遺夢', '四座王陵共用每日兩趟。選好目的地後，確認出發才扣款。');
+    for (const [key, court] of Object.entries(courts)) {
+      const { research, readActs = 0, endingDay } = courtProgress(profile, key);
+      const prefix = key === 'heart' ? 'story' : `story-${key}`;
+      const visit = key === 'heart' ? 'red-heart' : `visit-${key}`;
+      const available = research >= redHeartActs[readActs]?.threshold;
+      const status = endingDay ? '已讀完結局' : readActs === 8 ? '可讀結局' : available ? '有新回憶' : '';
+      lines.push(`**${court.name} · ${court.king}**　研究 ${research}/31　已讀 ${readActs}/8　${status}`);
+      components.push(row(button(visit, `探索${court.suit}王陵`), secondary(prefix, `${court.suit}遺夢錄`)));
+    }
+    const navigation = [secondary('home', '回到城鎮')];
+    if (hasStorybook(profile)) lines.push('三十二幕已收齊。奶油把四本薄冊裝訂成了《四王遺夢》。');
+    if (hasFourCrowns(profile)) {
+      lines.push('紙偶從名冊裡探出頭。「四頂都到了？跟我來，該敲鐘了。」');
+      navigation.unshift(profile.finaleDay ? secondary('finale', '重讀終章') : button('story-finale', '閱讀終章'));
+    }
+    if (canDine(profile)) navigation.unshift(profile.dinnerDay ? secondary('dinner', '重讀晚宴') : button('story-dinner', '赴四人的晚宴'));
+    components.push(row(...navigation));
+  } else if (page === 'dinner' && inTown && profile.dinnerDay && canDine(profile)) {
+    art.scene = 'dinner';
+    lines.push('### 後記 · 四人的晚宴',
+      '你循著香味走上鐘樓。四位陛下擠在一張小圓桌旁。桌腳短了一截，萬世正捏著書末的空白頁，估算得撕幾張才夠。',
+      '「別撕。」優然從口袋裡摸出一片銀，彎了兩下，墊到桌腳底下。夏澄試著搖了搖桌子，魚湯總算沒再灑出來。',
+      '「人齊了嗎？」瑟洛問。四個人互相看看，一起轉頭望向門口。',
+      '奶油從你身後鑽了過去。「就知道你們只數自己。」牠用尾巴勾出第五張椅子，替你拍掉上頭的灰。');
+    components.push(row(secondary('tombs', '四王遺夢'), secondary('home', '回到城鎮')));
+  } else if (page === 'finale' && inTown && profile.finaleDay && hasFourCrowns(profile)) {
+    art.scene = 'finale';
+    lines.push('### 終章 · 四座空棺',
+      '紙偶領你走下鐘樓的石階。四座石棺都敞著，裡頭空蕩蕩的。每座棺裡只留了一頂王冠，旁邊擺著一張入場券。',
+      '午夜過了，月鐘響了四聲。你等了一會兒，正要把票放回去，頭頂又傳來一聲鐘響。',
+      '票背慢慢浮出一行字。「那一年，替我們入土的，是國王這個名字。」',
+      '石階上站著四個戴面具的人。最前頭那位朝你眨了眨眼。四位愚者一同欠身，讓出一條回鎮的路。');
+    components.push(row(secondary('tombs', '四王遺夢'), secondary('home', '回到城鎮')));
+  } else if (page.startsWith('story') && inTown) {
+    const book = journal(profile, page);
+    art.scene = book.scene;
+    lines.push(...book.lines);
+    if (book.replies) {
+      components.push(row(...Object.entries(book.replies).map(([choice, [label]]) => ({
+        ...secondary(`${book.prefix}-reply-${choice}`, label), disabled: choice === book.reply
+      }))));
+    }
+    if (book.actions.length) components.push(row(...book.actions.map(([action, label]) => button(action, label))));
+    if (Object.keys(book.revisit).length) components.push(select(`${book.prefix}-revisit`, '重讀已讀幕', book.revisit));
+    const back = [secondary('tombs', '四王遺夢'), secondary('home', '回到城鎮')];
+    if (page !== book.prefix) back.unshift(secondary(book.prefix, '回遺夢錄'));
+    components.push(row(...back));
   } else if (adventure) {
+    const run = adventure.expedition;
+    const court = courts[run?.court ?? 'heart'];
+    art.scene = run && court.sceneActs.includes(run.act ?? 1) ? court.scene : adventure.scene;
     lines.push(...adventure.lines);
     if (adventure.actions.length) components.push(row(...adventure.actions.map(([action, label]) => button(action, label))));
+    if (adventure.assists?.length) components.push(row(...adventure.assists.map((move, i) =>
+      secondary(`heart-assist-${i}`, move.label))));
     components.push(adventure.expedition
       ? row(secondary('bag', '角色與背包'), button('heart-retreat', '撤退 · 結束本趟', ButtonStyle.Danger))
-      : row(secondary('home', '回到城鎮')));
+      : row(secondary('character', '配點與裝備'), secondary('tombs', '四王遺夢'), secondary('home', '回到城鎮')));
   } else {
     switch (profile?.stage) {
       case undefined:
-        lines.push('🐈 奶油把鐘繩遞給你。', '「拉一下就好。上次有人拉了三下，四位陛下都醒了。」');
+        art.scene = 'tower';
+        lines.push('暮色落到鎮門，你沿著石街走到鐘樓下。', '🐈 奶油從石階上跳下來，把鐘繩遞給你。',
+          '「拉一下就好。上次有人拉了三下，四位陛下都醒了。」');
         components.push(row(button('open-name', '敲一下暮鐘')));
         break;
       case 'avatar':
-        lines.push(`「${escapeMarkdown(profile.name)}，對吧？」奶油翻到旅人名冊的空白頁。`, '選一款固定旅人頭像。');
-        components.push(select('avatar', '選擇髮型', avatars));
+        if (!preview) art.scene = 'prologue';
+        if (preview) {
+          art.avatar = preview;
+          art.preview = true;
+          lines.push(`奶油把名冊轉過來。「${avatars[preview]}，像你嗎？想換就說一聲，墨水還沒乾。」`);
+        } else {
+          lines.push('你拉了拉鐘繩。大鐘晃了一下，卻沒響。奶油仰頭看了一會兒，翻開旅人名冊。',
+            `「${escapeMarkdown(profile.name)}，對吧？挑個髮型吧，我先畫給你看。」`);
+        }
+        components.push(select('preview-avatar', preview ? '換個髮型看看' : '選擇髮型預覽', avatars));
+        if (preview) components.push(row(button(`confirm-avatar-${preview}`, '就用這款')));
         break;
       case 'mask':
-        lines.push('奶油把面具盒推近了一些。');
+        lines.push('奶油掀開面具盒。「挑一副吧。想露臉的話，選素面就好。」');
         components.push(select('mask', '選擇面具', masks));
         break;
       case 'origin':
-        lines.push('「進鎮前，你是做什麼的？」');
+        lines.push('奶油在名冊下方留了一行。「進鎮前，你是做什麼的？」');
         components.push(select('origin', '選擇出身', origins));
         break;
       case 'enroll':
@@ -165,39 +416,73 @@ export function renderCard(player, state, page = 'home', history = []) {
         components.push(row(button('enroll', '確認創角並入住')));
         break;
       case 'bell':
-        lines.push('### 消失的鐘聲', `奶油讓你先把${profile.keepsake}收好，然後把耳朵貼上鐘樓的石牆。`,
-          '「裡面有人在敲。你聽見了嗎？」', '鐘繩底下有一枚黃銅齒輪。旁邊的腳印只有進去的那一半。');
+        art.scene = 'tower';
+        lines.push('### 消失的鐘聲', '奶油把耳朵貼上石牆。「上面的鐘沒響。你聽，聲音在下面。」',
+          `「先收好${profile.keepsake}。」牠把鐘繩底下的黃銅齒輪推給你。`,
+          '齒輪旁的石粉上留著一串腳印。你順著石階往下看，只有下去的，沒見著回來的。');
         components.push(row(...Object.entries(clues).map(([value, clue]) => button(`clue-${value}`, clue.label))));
         break;
       case 'ready':
+        art.scene = 'corridor';
         lines.push('### 紅心側門', clues[profile.clue].text,
           `目的地是永夜雙兔王陵的紅心外廊。確認出發會花 ${prices.entry} 銀與今日 1 趟。`);
         components.push(row(button('enter', `確認入陵 · ${prices.entry} 銀`)));
         break;
       case 'tomb':
+        art.scene = 'youran';
         lines.push('### 繼續探索 · 紅心外廊', `出發日 ${profile.departureDay}　｜　此趟已付入陵費`,
-          '左側的銀兔胸口有個齒輪缺口。優然隔著工坊門說：「試著沿兔耳的方向轉一下。」');
+          '燭光照出一隻胸口缺了齒輪的銀兔。工坊門後的銀髮青年戴著工匠手套，把燭台往你這邊挪了挪。',
+          '「我是優然。把黃銅齒輪嵌進兔胸，順著兔耳的方向轉。聽到第三聲喀噠，就能鬆手了。」');
         components.push(row(button('clear', '轉動機關')));
         break;
       case 'report':
-        lines.push('### 回鐘樓交差', '機關停了下來。你帶回兩份普通材料，並把銀兔齒輪登錄到圖鑑。',
+        art.scene = 'tower';
+        lines.push('### 回鐘樓交差', '第三聲喀噠響起，銀兔的連桿拉緊了上方的鐘繩。地底的敲擊停了，暮鐘在頭頂響了一下。',
+          '你帶回兩份普通材料，也把銀兔齒輪的齒印拓下來，登錄到圖鑑。',
           `回報「消失的鐘聲」可領 ${prices.reward} 銀，並使用今日的委託額度。`);
         components.push(row(button('report', `交差 · +${prices.reward} 銀`)));
         break;
       case 'complete':
+        art.scene = 'tower';
         if (profile.expedition?.phase === 'ended') {
-          lines.push('### 紅心工坊 · 上一趟結果', profile.expedition.detail);
-          if (profile.expedition.result === 'success') lines.push(profile.expedition.rewards);
-          else lines.push('出發時已扣除本趟額度與入陵費。本趟未獲得材料、研究或收藏。');
+          const { room } = roomFor(profile.expedition);
+          const investigated = profile.expedition.result === 'success' && profile.expedition.observed;
+          lines.push(`### ${room} · 上一趟結果`, investigated ? discoveries[room].result : profile.expedition.detail);
+          if (profile.expedition.result === 'success') {
+            lines.push(profile.expedition.rewards);
+            const key = profile.expedition.court ?? 'heart';
+            if (courtProgress(profile, key).research === crownResearch && profile.catalog.includes(`${courts[key].suit}王冠`)) {
+              art.scene = `crown-${key}`;
+              lines.push(courts[key].crownNote);
+            }
+          } else lines.push('出發時已扣除本趟額度與入陵費。本趟未獲得材料、研究或收藏。');
         } else {
-          lines.push('### 第一晚已完成', '奶油收起委託單。「旅館替你留了房。要補明天的火把，就去找啵啵。」');
+          lines.push('### 第一晚已完成', '奶油把收據壓在旅館鑰匙旁。「聽，這回是上面的鐘。房間留好了，火把去啵啵那裡補。」',
+            '優然在拓印角落畫了一扇維修門。再往紅心王陵裡走，遺夢錄的第一幕就從門後的地下工坊開始。');
         }
-        components.push(row(button('red-heart', '再探紅心王陵'), button('life', '生活'), secondary('market', '去市集')));
+        const unread = redHeartActs[profile.redHeartStory?.readActs ?? 0];
+        if (unread && profile.research >= unread.threshold) lines.push(`遺夢錄可讀〈${unread.title}〉。`);
+        if (!unread && !profile.redHeartStory?.endingDay) lines.push('紅心遺夢錄的結局已可閱讀。');
+        const weekend = program(day);
+        if (weekend.preview) lines.push(`週五預告　愚者之夜〈${weekend.play.title}〉`);
+        if (weekend.open) {
+          const show = profile.show?.day === day ? profile.show : undefined;
+          const status = !show ? '可入席' : show.phase === 'curtain' ? '已謝幕' : '可續看';
+          lines.push(`愚者之夜〈${weekend.play.title}〉 · ${weekend.label}${status}`);
+        }
+        components.push(row(button('red-heart', '再探紅心王陵'), button('life', '生活'),
+          secondary('market', '去市集'), secondary('housing', '住宅'),
+          button('residents', profile.purseCase && !profile.purseCase.closedDay ? '繼續查案' : '居民與案件')));
         break;
     }
-    if (profile?.balance !== undefined) components.push(row(secondary('bag', '角色與背包')));
+    if (profile?.balance !== undefined) {
+      const navigation = [secondary('bag', '角色與背包')];
+      if (inTown) navigation.unshift(button('tombs', '四王遺夢'), button('story', '紅心遺夢錄'), secondary('friends', '夥伴手帳'));
+      if (inTown) navigation.push(secondary('theater', '愚者之夜'));
+      components.push(row(...navigation));
+    }
   }
 
   if (receipt) lines.push(`-# ${receiptLine(receipt)}`);
-  return { content: lines.join('\n'), components, allowedMentions: { parse: [] } };
+  return { content: lines.join('\n'), components, art, allowedMentions: { parse: [] } };
 }

@@ -1,7 +1,16 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { MessageFlags, Routes } from 'discord.js';
+import { existsSync, mkdtempSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { Collection, MessageFlags, Routes } from 'discord.js';
 import { openGame } from '../src/store.js';
+import { courts, courtProgress } from '../src/courts.js';
+import { alternateEndings, branches } from '../src/alternate-endings.js';
+import { discoveries } from '../src/investigation.js';
+import { companions } from '../src/companion-stories.js';
+import { notes, answerNote, fieldScene } from '../src/field-notes.js';
+import { renderCard } from '../src/town-card.js';
 import { respond, readScope, checkIdentity, town } from '../src/town.js';
 
 const app = '123456789012345678';
@@ -10,6 +19,9 @@ const scope = readScope({
   DUSKBELL_CHANNEL_ID: '222222222222222222'
 });
 const { guildId, channelId } = scope;
+const basePriceTime = Date.parse('2026-12-28T12:00:00+08:00');
+// Local illustrations are deliberately excluded from the public repository.
+const localArt = existsSync(new URL('../docs/mockups/traveler-single-braid-v1.png', import.meta.url));
 
 test('missing or malformed scope fails closed', () => {
   assert.throws(() => readScope({}));
@@ -21,8 +33,10 @@ const input = {
   guildId, channelId, applicationId: app, commandName: '城鎮', user: { id: '42' },
   isChatInputCommand: () => true, isButton: () => false,
   isStringSelectMenu: () => false, isModalSubmit: () => false,
-  reply: data => data, update: data => data, showModal: data => data.toJSON(),
-  deferUpdate: async () => {}, editReply: data => data
+  showModal: data => data.toJSON(),
+  async deferReply({ flags }) { this.replyFlags = flags; },
+  deferUpdate: async () => {},
+  editReply(data) { return this.isChatInputCommand() ? { ...data, flags: this.replyFlags } : data; }
 };
 const button = { ...input, isChatInputCommand: () => false, isButton: () => true,
   customId: 'duskbell:v2:42:0:open-name' };
@@ -54,8 +68,73 @@ test('one private greeting and a bound name form', async t => {
   assert.equal(game.read('7').profile, null);
 });
 
+test('six previews are read-only and only the confirmed portrait survives stale choices', async t => {
+  const game = openGame(':memory:', () => basePriceTime);
+  t.after(() => game.close());
+  game.apply('42', 0, 'name', '小丘');
+  const initial = game.read('42');
+  const interact = event => respond(event, app, scope, game);
+  const register = await interact(input);
+  if (localArt) assert.equal(register.embeds[0].image.url, 'attachment://prologue-v1.png');
+  const menu = register.components[0].components[0];
+  const expected = {
+    cropped: 'short-hair', braid: 'single-braid', bob: 'shoulder-length',
+    tied: 'tied-hair', wavy: 'long-wavy', straight: 'long-straight'
+  };
+  const select = { ...button, isButton: () => false, isStringSelectMenu: () => true, customId: menu.custom_id };
+  assert.deepEqual(menu.options.map(option => option.value), Object.keys(expected));
+  const confirmations = {};
+  for (const { value, label } of menu.options) {
+    const card = await interact({ ...select, values: [value] });
+    assert.ok(card.content.includes(label));
+    const name = `traveler-${expected[value]}-v1.png`;
+    if (localArt) {
+      assert.equal(card.files.length, 1);
+      assert.equal(card.files[0].name, name);
+      assert.equal(card.files[0].attachment.toString('ascii', 1, 4), 'PNG');
+      assert.equal(card.embeds[0].image.url, `attachment://${name}`);
+    }
+    confirmations[value] = { ...button, customId: card.components[1].components[0].custom_id };
+    assert.deepEqual(game.read('42'), initial);
+  }
+  assert.equal(await interact({ ...select, values: ['../unknown'] }), undefined);
+  assert.equal(await interact({ ...confirmations.bob, user: { id: '84' } }), undefined);
+  assert.equal(game.read('84').profile, null);
+  const saved = await interact(confirmations.bob);
+  if (localArt) assert.equal(saved.embeds[0].thumbnail.url, 'attachment://traveler-shoulder-length-v1.png');
+  assert.equal(game.read('42').profile.avatar, 'bob');
+  for (const event of [confirmations.bob, confirmations.tied, { ...select, values: ['tied'] }, input]) {
+    const reopened = await interact(event);
+    assert.deepEqual(reopened.embeds, saved.embeds);
+    assert.equal(game.read('42').version, initial.version + 1);
+  }
+});
+
+test('retains the current portrait, drops old scenes and retries a failed upload without replaying a move', async t => {
+  const game = openGame(':memory:', () => basePriceTime);
+  t.after(() => game.close());
+  game.apply('42', 0, 'name', '旅人');
+  const attachments = new Collection([
+    ['100', { id: '100', name: 'traveler-single-braid-v1.png' }],
+    ['101', { id: '101', name: 'duskbell-bell-tower-v2.png' }]
+  ]);
+  const confirm = { ...button, message: { attachments }, customId: 'duskbell:v2:42:1:confirm-avatar-braid' };
+  const calls = [];
+  await respond({ ...confirm, editReply: async card => {
+    calls.push(card);
+    if (calls.length === 1) throw Object.assign(new Error('upload failed'), { code: 50013 });
+  } }, app, scope, game);
+  assert.equal(calls.length, 2);
+  assert.deepEqual(calls[0].attachments, [{ id: '100' }]);
+  assert.deepEqual(calls[0].files, []);
+  assert.deepEqual(calls[1].embeds, []);
+  assert.deepEqual(calls[1].attachments, []);
+  assert.match(calls[1].content, /面具盒/);
+  assert.equal(game.read('42').version, 2);
+});
+
 test('one private card completes the tutorial and views receipts', async t => {
-  const game = openGame(':memory:');
+  const game = openGame(':memory:', () => basePriceTime);
   t.after(() => game.close());
   const interact = i => respond(i, app, scope, game);
   const buttons = card => card.components.flatMap(r => r.components);
@@ -65,6 +144,7 @@ test('one private card completes the tutorial and views receipts', async t => {
     values: [value], customId: buttons(card)[0].custom_id });
 
   let card = await interact(input);
+  if (localArt) assert.equal(card.embeds[0].image.url, 'attachment://duskbell-bell-tower-v2.png');
   const modal = await press(card, '敲一下暮鐘');
   const submit = {
     ...button, customId: modal.custom_id, isButton: () => false, isModalSubmit: () => true,
@@ -77,14 +157,17 @@ test('one private card completes the tutorial and views receipts', async t => {
   card = await interact(submit);
   assert.ok(card.content.includes('\\*\\*旅人\\*\\*'));
   card = await pick(card, 'braid');
+  card = await press(card, '就用這款');
   card = await pick(card, 'rabbit');
   card = await pick(card, 'scholar');
   assert.match(card.content, /借書證/);
   card = await press(card, '確認創角並入住');
   assert.match(card.content, /150 銀/);
   card = await press(card, '請守鐘人作證');
+  if (localArt) assert.equal(card.embeds[0].image.url, 'attachment://red-heart-outer-corridor-v2.png');
   assert.match(card.content, /守鐘人說/);
   card = await press(card, '確認入陵 · 6 銀');
+  if (localArt) assert.equal(card.embeds[0].image.url, 'attachment://youran-first-meeting-v1.png');
   assert.match(card.content, /144 銀/);
   assert.match((await interact(input)).content, /繼續探索/);
   card = await press(card, '轉動機關');
@@ -114,14 +197,233 @@ test('reject missing and mismatched credentials before registration', () => {
   checkIdentity(app, app);
 });
 
-function completeTutorial(game) {
+function completeTutorial(game, player = '42') {
   for (const [action, value] of [
     ['name', '旅人'], ['avatar', 'braid'], ['mask', 'rabbit'], ['origin', 'scholar'],
     ['enroll'], ['clue', 'gear'], ['enter'], ['clear'], ['report']
   ]) {
-    game.apply('42', game.read('42').version, action, value);
+    game.apply(player, game.read(player).version, action, value);
   }
 }
+
+test('all twelve opening replies stay on their private covers, independent of trips and story progress', async t => {
+  const directory = mkdtempSync(join(tmpdir(), 'court-greetings-'));
+  const filename = join(directory, 'test.sqlite');
+  let now = Date.parse('2026-12-27T04:59:59.999+08:00');
+  let game = openGame(filename, () => now);
+  t.after(() => {
+    game.close();
+    rmSync(directory, { recursive: true });
+  });
+  const read = () => game.read('42');
+  const interact = event => respond(event, app, scope, game);
+  const controls = card => card.components.flatMap(row => row.components);
+  const click = (card, label) => ({ ...button, customId: controls(card).find(item => item.label === label).custom_id });
+  const cover = async court => {
+    const hub = await interact(click(await interact(input), '四王遺夢'));
+    return interact(click(hub, `${court.suit}遺夢錄`));
+  };
+  assert.equal(game.apply('42', 0, 'story-reply-reader').version, 0);
+  completeTutorial(game);
+  completeTutorial(game, '84');
+  const other = game.read('84').profile;
+  const before = read();
+  for (const invalid of ['story-reply-rose', 'story-spade-reply-constructor', 'story-club-reply-']) {
+    assert.equal(game.apply('42', before.version, invalid).version, before.version);
+  }
+  for (const [key, court] of Object.entries(courts)) {
+    let card = await cover(court);
+    assert.equal(Object.keys(court.replies).length, 3);
+    const old = click(card, Object.values(court.replies)[0][0]);
+    for (const [choice, [label, answer]] of Object.entries(court.replies)) {
+      const event = click(card, label);
+      assert.equal(await interact({ ...event, user: { id: '84' } }), undefined);
+      const version = read().version;
+      card = await interact(event);
+      assert.ok(card.content.includes(answer));
+      assert.ok(card.content.includes(court.greeting));
+      assert.ok(controls(card).find(item => item.label === label).disabled);
+      assert.equal(controls(card).filter(item => item.disabled).length, 1);
+      assert.equal(courtProgress(read().profile, key).reply, choice);
+      await interact(event);
+      await interact(old);
+      assert.equal(read().version, version + 1);
+      assert.ok((await cover(court)).content.includes(answer));
+    }
+  }
+  const saved = read();
+  assert.deepEqual(saved.profile.trips, before.profile.trips);
+  assert.equal(saved.profile.balance, before.profile.balance);
+  assert.deepEqual(game.read('84').profile, other);
+  game.close();
+  now += 1;
+  game = openGame(filename, () => now);
+  assert.notEqual(read().day, saved.day);
+  assert.deepEqual(read().profile, saved.profile);
+  for (const [key, court] of Object.entries(courts)) {
+    const { reply, research, readActs } = courtProgress(read().profile, key);
+    assert.equal(research, courtProgress(before.profile, key).research);
+    assert.equal(readActs, undefined);
+    assert.ok((await cover(court)).content.includes(court.replies[reply][1]));
+  }
+  game.apply('42', read().version, 'heart-enter');
+  const active = read();
+  assert.ok(active.profile.expedition);
+  assert.equal(game.apply('42', active.version, 'story-reply-reader').version, active.version);
+});
+
+test('companion journal previews all eight, shares one daily interaction and resumes a paid journey across 05:00', async t => {
+  const directory = mkdtempSync(join(tmpdir(), 'duskbell-companions-'));
+  const file = join(directory, 'test.sqlite');
+  let now = Date.parse('2026-12-27T04:59:59.999+08:00');
+  let game = openGame(file, () => now);
+  t.after(() => {
+    game.close();
+    rmSync(directory, { recursive: true });
+  });
+  completeTutorial(game);
+  completeTutorial(game, '84');
+  const read = () => game.read('42');
+  const apply = action => game.apply('42', read().version, action, read().day);
+  const interact = event => respond(event, app, scope, game);
+  const controls = card => card.components.flatMap(row => row.components);
+  const click = (card, text) => ({ ...button, customId: controls(card).find(item => item.label === text).custom_id });
+  const press = (card, text) => interact(click(card, text));
+  const open = async () => press(await interact(input), '夥伴手帳');
+  const preview = (card, key) => interact({ ...button, isButton: () => false, isStringSelectMenu: () => true,
+    customId: controls(card).find(c => c.options).custom_id, values: [key] });
+  const before = read();
+  let card = await open();
+  assert.equal(controls(card).find(c => c.options).options.length, 8);
+  assert.equal(await preview(card, 'constructor'), undefined);
+  for (const [key, story] of Object.entries(companions)) {
+    card = await preview(card, key);
+    assert.ok(card.content.includes(story.meeting));
+    assert.ok(card.content.includes(story.condition));
+    assert.equal(controls(card).some(c => c.label === story.invite), key === 'slime');
+    if (localArt) {
+      const name = `companion-${key}-v1.png`;
+      assert.equal(card.embeds[0].image.url, `attachment://${name}`);
+      assert.ok(card.files.find(f => f.name === name).description.includes(story.name));
+    }
+  }
+  assert.deepEqual(read(), before);
+  assert.equal(apply('pet-dragon-invite').version, before.version);
+  assert.equal(apply('pet-dragon-follow').version, before.version);
+  assert.equal(apply('pet-dragon-talk-0').version, before.version);
+  const invite = click(await open(), companions.slime.invite);
+  assert.equal(await interact({ ...invite, user: { id: '84' } }), undefined);
+  card = await interact(invite);
+  assert.equal(read().profile.companion, 'slime');
+  const talk = click(card, companions.slime.choices[0][0]);
+  const answer = await interact(talk);
+  assert.ok(answer.content.includes(companions.slime.choices[0][1]));
+  const afterTalk = read();
+  await interact(talk);
+  await interact(invite);
+  assert.deepEqual(read(), afterTalk);
+  assert.equal(afterTalk.profile.friends.slime.bond, 15);
+  assert.equal(afterTalk.profile.experience, before.profile.experience + 5);
+  apply('life-fish');
+  assert.ok(game.apply('42', read().version, 'life-sell-fish-all', read().day).receipt);
+  card = await press(await preview(await open(), 'dragon'), companions.dragon.invite);
+  assert.equal(read().profile.companion, 'slime');
+  card = await press(card, '分牠半顆蛋');
+  assert.match(card.content, /蛋黃/);
+  assert.equal(read().profile.friends.dragon.bond, 0);
+  assert.equal(read().profile.experience, afterTalk.profile.experience + 15);
+  await press(card, '下一趟帶牠同行');
+  const start = read();
+  const trip = apply('heart-enter-club');
+  assert.equal(trip.profile.friends.dragon.bond, 5);
+  assert.equal(trip.profile.friends.slime.bond, 15);
+  assert.equal(apply('pet-slime-follow').version, trip.version);
+  assert.equal(apply('pet-dragon-talk-2').version, trip.version);
+  card = await press(await interact(input), '回合戰鬥');
+  const hit = click(card, '火花 · 傷害 +3');
+  card = await interact(hit);
+  assert.match(card.content, /已用過「火花」/);
+  assert.equal(read().profile.expedition.enemyHealth, 9);
+  game.close();
+  now++;
+  game = openGame(file, () => now);
+  const resumed = read();
+  assert.notEqual(resumed.day, trip.day);
+  await interact(hit);
+  game.apply('42', start.version, 'heart-enter-club');
+  assert.deepEqual(read(), resumed);
+  assert.equal(apply('heart-assist-0').version, resumed.version);
+  apply('heart-retreat');
+  assert.equal(read().profile.friends.dragon.bond, 5);
+  await press(await open(), '分牠半顆蛋');
+  assert.equal(read().profile.friends.dragon.bond, 20);
+  await press(await open(), '讓牠休息');
+  assert.equal(read().profile.companion, null);
+  assert.equal(game.read('84').profile.friends, undefined);
+  const extra = click(await preview(await open(), 'dragon'), '問今天誰洗碗');
+  now += 86400000;
+  const nextDay = read();
+  assert.match((await interact(extra)).content, /還沒用掉額度/);
+  assert.deepEqual(read(), nextDay);
+});
+
+test('private theatre survives pauses, restart, a 05:00 change of cast and a second traveler', async t => {
+  const directory = mkdtempSync(join(tmpdir(), 'duskbell-plays-'));
+  const file = join(directory, 'theater.sqlite');
+  let now = Date.parse('2026-12-27T04:59:59.999+08:00');
+  let game = openGame(file, () => now);
+  t.after(() => {
+    game.close();
+    rmSync(directory, { recursive: true });
+  });
+  completeTutorial(game);
+  completeTutorial(game, '84');
+  const read = () => game.read('42');
+  const interact = event => respond(event, app, scope, game);
+  const controls = card => card.components.flatMap(row => row.components);
+  const event = (card, label) => ({ ...button, customId: controls(card).find(item => item.label === label).custom_id });
+  const press = (card, label) => interact(event(card, label));
+  const open = async () => press(await interact(input), '愚者之夜');
+  const first = await open();
+  if (localArt) assert.equal(first.embeds[0].image.url, 'attachment://theater-v1.png');
+  assert.match(first.content, /週六場/);
+  assert.doesNotMatch(first.content, /呱呱/);
+  const seated = await press(first, '入席');
+  game.close();
+  game = openGame(file, () => now);
+  assert.match((await open()).content, /一百隻王冠蛙/);
+  const turn = await press(seated, '看向舞臺');
+  await press(turn, '核對原單，替主角署名');
+  const finish = event(await open(), '謝幕 · 領 40 銀');
+  assert.equal(await interact({ ...finish, user: { id: '84' } }), undefined);
+  const done = await interact(finish);
+  const saturday = read();
+  assert.equal(saturday.profile.balance, 214);
+  assert.match(done.content, /呱呱/);
+  now += 1;
+  const sunday = await open();
+  assert.match(sunday.content, /週日場/);
+  assert.match(sunday.content, /蜂蜜腳印/);
+  await interact(finish);
+  assert.equal(read().version, saturday.version);
+  assert.equal(game.read('84').profile.show, undefined);
+  const day = read().day;
+  assert.ok(game.apply('84', game.read('84').version, 'show-enter', day).receipt);
+  assert.equal(game.apply('42', read().version, 'show-enter', saturday.day).profile.balance, 214);
+  const stage = await press(await press(sunday, '入席'), '看向舞臺');
+  const end = await press(await press(stage, '請牠自己簽名'), '謝幕 · 領 40 銀');
+  assert.equal(read().profile.balance, 254);
+  assert.equal(read().profile.experience, 40);
+  const menu = controls(end).find(control => control.options);
+  now += 86400000;
+  const monday = read();
+  const archive = values => interact({ ...button, customId: menu.custom_id, isButton: () => false,
+    isStringSelectMenu: () => true, values });
+  assert.equal(await archive(['moon-0']), undefined);
+  assert.match((await archive(['honey-0'])).content, /蜂蜜腳印/);
+  assert.match((await archive(['honey-1'])).content, /小小的荷葉/);
+  assert.deepEqual(read(), monday);
+});
 
 test('a completed tutorial save opens the private red-heart card with either route', async t => {
   const game = openGame(':memory:');
@@ -152,8 +454,70 @@ test('a completed tutorial save opens the private red-heart card with either rou
     .every(component => !component.label.startsWith('確認再入陵')));
 });
 
+test('all twenty field notes gate their choices, preserve the selected text and do not consume supplies', () => {
+  const empty = { stage: 'complete' };
+  const profile = { ...empty, life: { mastery: { gather: 1000, fish: 1000, craft: 1000 } } };
+  assert.equal(Object.keys(notes).length, 20);
+  for (const [id, [, , , , ...routes]] of Object.entries(notes)) {
+    assert.equal(fieldScene(empty, id).actions.length, 0);
+    assert.equal(answerNote(empty, `note-${id}-0`), null);
+    const card = fieldScene(profile, id);
+    assert.equal(card.actions.length, 2);
+    for (const [i, [action]] of card.actions.entries()) {
+      const saved = answerNote(profile, action).profile;
+      assert.ok(fieldScene(saved, id).lines.includes(routes[i][1]));
+      assert.deepEqual(saved.life, profile.life);
+      assert.equal(answerNote(saved, card.actions[1 - i][0]), null);
+      assert.equal(fieldScene(saved, id).actions.length, 0);
+    }
+  }
+});
+
+test('field notes, salves and equipment work from the card, including retries and expired controls', async t => {
+  const game = openGame(':memory:', () => basePriceTime);
+  t.after(() => game.close());
+  completeTutorial(game);
+  const read = () => game.read('42');
+  const interact = event => respond(event, app, scope, game);
+  const find = (card, label) => card.components.flatMap(r => r.components).find(c => c.label === label);
+  const press = (card, label) => interact({ ...button, customId: find(card, label).custom_id });
+  const select = (card, value) => interact({ ...button, isButton: () => false, isStringSelectMenu: () => true,
+    customId: card.components.flatMap(r => r.components).find(c => c.options).custom_id, values: [value] });
+  let card = await press(await interact(input), '生活');
+  card = await press(await press(card, '採集鐘樓藥草'), '製作旅行藥膏');
+  const journal = await press(card, '生活手記');
+  const jar = await select(journal, 'jar');
+  assert.equal(await select(journal, 'stars'), undefined);
+  const saved = await press(jar, '留下爪印');
+  assert.match(saved.content, /工坊/);
+  await press(jar, '替牠擦腳');
+  assert.equal(read().profile.notes.jar, 0);
+  assert.equal(read().profile.life.used, 2);
+  const setup = await press(await press(await interact(input), '角色與背包'), '配點與裝備');
+  await select(setup, 'strength');
+  await select(setup, 'luck');
+  assert.deepEqual(read().profile.attributes, { strength: 1 });
+  const equip = await press(await press(await interact(input), '角色與背包'), '配點與裝備');
+  card = await press(equip, '穿上戰鬥裝');
+  assert.match(card.content, /銀匠短錘/);
+  card = await press(card, '推薦配點 · 戰鬥');
+  assert.match(card.content, /可分配 0 點/);
+  card = await press(await interact(input), '再探紅心王陵');
+  card = await press(await press(card, '確認再入陵 · 6 銀'), '回合戰鬥');
+  const startingHealth = read().profile.expedition.health;
+  assert.equal(startingHealth, 13);
+  assert.equal(game.apply('42', read().version, 'heart-salve').receipt, undefined);
+  card = await press(await press(card, '攻擊'), '攻擊');
+  const healed = await press(card, '抹藥膏 · 最多回復 8（剩 1）');
+  assert.match(healed.content, /回復 8 點生命/);
+  await press(card, '抹藥膏 · 最多回復 8（剩 1）');
+  assert.equal(read().profile.life.stock.salve, 0);
+  assert.equal(read().profile.expedition.round, 3);
+  assert.equal(read().profile.expedition.health, startingHealth);
+});
+
 test('private town card connects three life jobs to the produce market and receipts', async t => {
-  const game = openGame(':memory:');
+  const game = openGame(':memory:', () => basePriceTime);
   t.after(() => game.close());
   completeTutorial(game);
   const interact = i => respond(i, app, scope, game);
@@ -189,4 +553,463 @@ test('private town card connects three life jobs to the produce market and recei
   card = await press(card, '去生活');
   assert.match(card.content, /今日生活剩 0\/3 次/);
   assert.equal(game.receipts('42')[0].silver, 14);
+});
+
+test('an old private quote refreshes at 05:00 before the sale and shows the cottage saving goal', async t => {
+  let now = Date.parse('2026-12-27T04:59:59.999+08:00');
+  const game = openGame(':memory:', () => now);
+  t.after(() => game.close());
+  completeTutorial(game);
+  const interact = i => respond(i, app, scope, game);
+  const findButton = (card, label) => card.components.flatMap(row => row.components)
+    .find(component => component.label === label);
+  const press = (card, label) => interact({ ...button, customId: findButton(card, label).custom_id });
+
+  const posted = await press(await interact(input), '去市集');
+  assert.match(posted.content, /普通材料收購 18 銀／份/);
+  assert.match(findButton(posted, '全賣 2 份 · +36 銀').custom_id, /:sell-all:2026-12-26$/);
+  now += 1;
+  const refresh = await press(posted, '全賣 2 份 · +36 銀');
+  assert.match(refresh.content, /請確認下方的新價格/);
+  assert.match(refresh.content, /174 銀/);
+  assert.match(refresh.content, /普通材料收購 10 銀／份/);
+  assert.match(refresh.content, /普通材料 ×2/);
+  const sold = await press(refresh, '全賣 2 份 · +20 銀');
+  assert.match(sold.content, /194 銀/);
+  const housing = await press(sold, '住宅');
+  assert.match(housing.content, /目前住處　旅館（免費）/);
+  assert.match(housing.content, /升級為溫馨小屋需 1,000 銀/);
+  assert.match(housing.content, /還差 806 銀/);
+  assert.equal(findButton(housing, '確認入住溫馨小屋 · 1,000 銀'), undefined);
+});
+
+test('the private resident card separates rumor, statement, evidence and settlement', async t => {
+  let now = Date.parse('2026-12-27T04:59:59.999+08:00');
+  const game = openGame(':memory:', () => now);
+  t.after(() => game.close());
+  completeTutorial(game);
+  const interact = i => respond(i, app, scope, game);
+  const findButton = (card, label) => card.components.flatMap(row => row.components)
+    .find(component => component.label === label);
+  const press = (card, label) => interact({ ...button, customId: findButton(card, label).custom_id });
+
+  const initialVersion = game.read('42').version;
+  const home = await interact(input);
+  assert.equal(home.flags, MessageFlags.Ephemeral);
+  let card = await press(home, '居民與案件');
+  assert.match(card.content, /酒館傳聞.*\n酒館傳說.*十袋/);
+  assert.match(card.content, /深入查證剩 2\/2 次.*交差剩 0\/1 次/);
+  assert.equal(game.read('42').version, initialVersion);
+  card = await press(card, '接下尋袋委託');
+  assert.match(card.content, /證詞　待訪問船夫/);
+  assert.match(card.content, /物證　待檢查櫃檯/);
+  assert.equal(await interact({ ...button, user: { id: '7' },
+    customId: findButton(card, '檢查櫃檯物證').custom_id }), undefined);
+  card = await press(card, '問船夫證詞');
+  assert.match(card.content, /證詞｜船夫的證詞/);
+  assert.doesNotMatch(card.content, /青線錢袋/);
+  assert.equal(findButton(card, '歸還錢袋並交差 · +30 銀'), undefined);
+  card = await press(card, '檢查櫃檯物證');
+  assert.match(card.content, /物證｜青線錢袋/);
+  assert.match(card.content, /深入查證剩 0\/2 次.*交差剩 0\/1 次/);
+  assert.match(card.content, /證詞與物證會保留/);
+  assert.equal(findButton(card, '歸還錢袋並交差 · +30 銀'), undefined);
+
+  now += 1;
+  card = await press(await interact(input), '繼續查案');
+  assert.match(card.content, /深入查證剩 2\/2 次.*交差剩 1\/1 次/);
+  const ready = card;
+  card = await press(ready, '歸還錢袋並交差 · +30 銀');
+  assert.match(card.content, /已結案.*更正了十袋的傳聞/);
+  assert.match(card.content, /204 銀/);
+  const replayed = await press(ready, '歸還錢袋並交差 · +30 銀');
+  assert.match(replayed.content, /這個動作已處理/);
+  assert.equal(replayed.content.match(/收據 #\d+/)[0], card.content.match(/收據 #\d+/)[0]);
+});
+
+test('the private red-heart journal links exploration, ordered reading and free re-reading', async t => {
+  let now = Date.parse('2026-12-28T12:00:00+08:00');
+  const game = openGame(':memory:', () => now);
+  t.after(() => game.close());
+  completeTutorial(game);
+  const interact = i => respond(i, app, scope, game);
+  const findButton = (card, label) => card.components.flatMap(row => row.components)
+    .find(component => component.label === label);
+  const press = (card, label) => interact({ ...button, customId: findButton(card, label).custom_id });
+
+  const home = await interact(input);
+  assert.equal(home.flags, MessageFlags.Ephemeral);
+  let journal = await press(home, '紅心遺夢錄');
+  assert.match(journal.content, /已讀 0\/8 幕.*紅心研究 1\/31/);
+  assert.match(journal.content, /地下工坊〉需 3 點/);
+  assert.doesNotMatch(journal.content, /伊恩接過木牌|燭燈/);
+  assert.equal(findButton(journal, '閱讀第 1 幕 · 地下工坊'), undefined);
+
+  for (let trip = 0; trip < 2; trip += 1) {
+    for (const action of ['heart-enter', 'heart-investigate', 'heart-observe', 'heart-door']) {
+      game.apply('42', game.read('42').version, action);
+    }
+    now += 86_400_000;
+  }
+  journal = await press(await interact(input), '紅心遺夢錄');
+  const oldJournal = journal;
+  const read = await press(journal, '閱讀第 1 幕 · 地下工坊');
+  assert.match(read.content, /第 1 幕 · 地下工坊/);
+  assert.match(read.content, /兩隻銀兔/);
+  assert.match(read.content, /深夜酒館〉需 5 點/);
+  const replay = await press(oldJournal, '閱讀第 1 幕 · 地下工坊');
+  assert.match(replay.content, /這個動作已處理/);
+  assert.match(replay.content, /第 1 幕 · 地下工坊/);
+  assert.equal(replay.content.match(/收據 #\d+/)[0], read.content.match(/收據 #\d+/)[0]);
+
+  journal = await press(read, '回遺夢錄');
+  const select = journal.components.flatMap(row => row.components)
+    .find(component => component.placeholder === '重讀已讀幕');
+  assert.deepEqual(select.options.map(option => option.value), ['1']);
+  const version = game.read('42').version;
+  const reread = await interact({ ...button, isButton: () => false, isStringSelectMenu: () => true,
+    customId: select.custom_id, values: ['1'] });
+  assert.match(reread.content, /兩隻銀兔/);
+  assert.equal(game.read('42').version, version);
+});
+
+test('two travelers keep their cards, saved progress, receipts and all daily allowances separate', async t => {
+  const directory = mkdtempSync(join(tmpdir(), 'duskbell-friends-'));
+  const filename = join(directory, 'friend-test.sqlite');
+  let now = Date.parse('2026-12-27T04:59:59.999+08:00');
+  let game = openGame(filename, () => now);
+  t.after(() => {
+    game.close();
+    rmSync(directory, { recursive: true });
+  });
+
+  const first = '42';
+  const second = '84';
+  const interact = (id, event = input) => respond({ ...event, user: { id } }, app, scope, game);
+  const components = card => card.components.flatMap(row => row.components);
+  const press = (id, card, label) => interact(id, { ...button,
+    customId: components(card).find(component => component.label === label).custom_id });
+  const pick = (id, card, value) => interact(id, { ...button,
+    customId: components(card)[0].custom_id, isButton: () => false,
+    isStringSelectMenu: () => true, values: [value] });
+
+  async function register(id, name, choices) {
+    const greeting = await interact(id);
+    assert.equal(greeting.flags, MessageFlags.Ephemeral);
+    assert.equal(components(greeting)[0].custom_id, `duskbell:v2:${id}:0:open-name`);
+    const modal = await press(id, greeting, '敲一下暮鐘');
+    let card = await interact(id, { ...button, customId: modal.custom_id, isButton: () => false,
+      isModalSubmit: () => true, isFromMessage: () => true, fields: { getTextInputValue: () => name } });
+    card = await pick(id, card, choices[0]);
+    card = await press(id, card, '就用這款');
+    for (const choice of choices.slice(1)) card = await pick(id, card, choice);
+    return press(id, card, '確認創角並入住');
+  }
+
+  const [firstBell, secondBell] = await Promise.all([
+    register(first, '小丘旅人', ['braid', 'rabbit', 'scholar']),
+    register(second, '河岸旅人', ['tied', 'plain', 'farmer'])
+  ]);
+  assert.match(firstBell.content, /小丘旅人/);
+  assert.doesNotMatch(firstBell.content, /河岸旅人/);
+  assert.match(secondBell.content, /河岸旅人/);
+  assert.doesNotMatch(secondBell.content, /小丘旅人/);
+
+  const secondBefore = game.read(second);
+  assert.equal(await press(second, firstBell, '追腳印'), undefined);
+  assert.deepEqual(game.read(second), secondBefore);
+  assert.equal(game.read(first).version, secondBefore.version);
+
+  let firstCard = await press(first, firstBell, '追腳印');
+  firstCard = await press(first, firstCard, '確認入陵 · 6 銀');
+  firstCard = await press(first, firstCard, '轉動機關');
+  firstCard = await press(first, firstCard, '交差 · +30 銀');
+  firstCard = await press(first, firstCard, '再探紅心王陵');
+  firstCard = await press(first, firstCard, '確認再入陵 · 6 銀');
+  firstCard = await press(first, firstCard, '撤退 · 結束本趟');
+  assert.match(firstCard.content, /王陵剩 0 趟/);
+  assert.deepEqual(game.read(second), secondBefore);
+
+  let secondCard = await press(second, secondBell, '檢查齒輪');
+  assert.match(secondCard.content, /王陵剩 2 趟/);
+  secondCard = await press(second, secondCard, '確認入陵 · 6 銀');
+  secondCard = await press(second, secondCard, '轉動機關');
+  secondCard = await press(second, secondCard, '交差 · +30 銀');
+  assert.match(secondCard.content, /王陵剩 1 趟/);
+  assert.equal(game.read(first).profile.balance, 168);
+  assert.equal(game.read(second).profile.balance, 174);
+
+  let life = await press(first, firstCard, '生活');
+  for (let use = 0; use < 3; use += 1) life = await press(first, life, '採集鐘樓藥草');
+  assert.match(life.content, /生活剩 0\/3 次/);
+  let secondLife = await press(second, secondCard, '生活');
+  assert.match(secondLife.content, /生活剩 3\/3 次/);
+  secondLife = await press(second, secondLife, '到雲海岸邊釣魚');
+  assert.match(secondLife.content, /生活剩 2\/3 次/);
+  assert.match(secondLife.content, /鐘樓藥草 ×0.*雲岸小魚 ×1/);
+
+  let caseA = await press(first, await interact(first), '居民與案件');
+  caseA = await press(first, caseA, '接下尋袋委託');
+  caseA = await press(first, caseA, '問船夫證詞');
+  caseA = await press(first, caseA, '檢查櫃檯物證');
+  assert.match(caseA.content, /查證剩 0\/2 次.*交差剩 0\/1 次/);
+  let caseB = await press(second, await interact(second), '居民與案件');
+  assert.match(caseB.content, /查證剩 2\/2 次.*交差剩 0\/1 次/);
+  caseB = await press(second, caseB, '接下尋袋委託');
+  caseB = await press(second, caseB, '檢查櫃檯物證');
+  assert.match(caseB.content, /查證剩 1\/2 次/);
+  assert.doesNotMatch(caseB.content, /船夫的證詞/);
+
+  const profiles = [game.read(first).profile, game.read(second).profile];
+  game.close();
+  now += 1;
+  game = openGame(filename, () => now);
+  assert.deepEqual([game.read(first).profile, game.read(second).profile], profiles);
+  if (localArt) {
+    assert.equal((await interact(first)).embeds[0].thumbnail.url, 'attachment://traveler-single-braid-v1.png');
+    assert.equal((await interact(second)).embeds[0].thumbnail.url, 'attachment://traveler-tied-hair-v1.png');
+  }
+  caseA = await press(first, await interact(first), '繼續查案');
+  caseA = await press(first, caseA, '歸還錢袋並交差 · +30 銀');
+  assert.match(caseA.content, /198 銀/);
+  assert.match(caseA.content, /交差剩 0\/1 次/);
+  caseB = await press(second, await interact(second), '繼續查案');
+  assert.match(caseB.content, /查證剩 2\/2 次.*交差剩 1\/1 次/);
+  assert.match(caseB.content, /174 銀/);
+  caseB = await press(second, caseB, '問船夫證詞');
+  caseB = await press(second, caseB, '歸還錢袋並交差 · +30 銀');
+  assert.match(caseB.content, /204 銀/);
+  const receiptA = game.receipts(first)[0];
+  const receiptB = game.receipts(second)[0];
+  assert.equal(receiptA.balance, 198);
+  assert.equal(receiptB.balance, 204);
+  assert.ok(!game.receipts(first).some(receipt => receipt.id === receiptB.id));
+  assert.ok(!game.receipts(second).some(receipt => receipt.id === receiptA.id));
+});
+
+test('tutorial and first club visit spend both trips and leave the other courts untouched', async t => {
+  const game = openGame(':memory:', () => basePriceTime);
+  t.after(() => game.close());
+  completeTutorial(game);
+  const apply = action => game.apply('42', game.read('42').version, action);
+  const entry = apply('heart-enter-club');
+  assert.equal(entry.profile.trips.count, 2);
+  const card = await respond(input, app, scope, game);
+  if (localArt) assert.equal(card.embeds[0].image.url, 'attachment://club-sky-river-v1.png');
+  apply('heart-investigate');
+  apply('heart-observe');
+  const victory = apply('heart-door');
+  assert.equal(victory.profile.research, 1);
+  assert.equal(victory.profile.courts.club.research, 1);
+  for (const action of ['heart-enter-spade', 'heart-enter-diamond', 'heart-enter']) {
+    const rejected = apply(action);
+    assert.equal(rejected.version, victory.version);
+    assert.match(rejected.notice, /趟次已用完/);
+    assert.deepEqual(rejected.profile, victory.profile);
+  }
+});
+
+test('every investigation keeps clues on the choice card, gives a specific retry and resumes its result', t => {
+  let now = basePriceTime;
+  const game = openGame(':memory:', () => now);
+  t.after(() => game.close());
+  completeTutorial(game);
+  const read = () => game.read('42');
+  const act = action => game.apply('42', read().version, action, read().day);
+  const visited = new Set();
+  for (const [key, court] of Object.entries(courts)) {
+    const entry = key === 'heart' ? 'heart-enter' : `heart-enter-${key}`;
+    while (courtProgress(read().profile, key).research < 31) {
+      now += 86400000;
+      if (read().profile.balance < read().tariff.entry) act('sell-all');
+      const run = act(entry);
+      assert.ok(run.receipt);
+      const room = court.acts[run.profile.expedition.act - 1];
+      visited.add(room.room);
+      act('heart-investigate');
+      const clue = act('heart-observe');
+      const failure = act('heart-wrong');
+      const card = renderCard('42', failure);
+      const { retry, result } = discoveries[room.room];
+      for (const line of [room.search, room.clue, retry]) assert.ok(card.content.includes(line));
+      assert.ok(!card.content.includes(result));
+      assert.equal(failure.version, clue.version);
+      assert.deepEqual(read().profile, clue.profile);
+      const success = act('heart-door');
+      assert.ok(success.receipt);
+      const replay = game.apply('42', clue.version, 'heart-door');
+      assert.equal(replay.receipt.id, success.receipt.id);
+      assert.ok(renderCard('42', read()).content.includes(result));
+    }
+  }
+  assert.equal(visited.size, 32);
+  assert.deepEqual(visited, new Set(Object.keys(discoveries)));
+});
+
+test('four courts keep separate books and unlock the finale before the 32nd memory', async t => {
+  const directory = mkdtempSync(join(tmpdir(), 'four-courts-'));
+  const filename = join(directory, 'journey.sqlite');
+  let now = basePriceTime;
+  let game = openGame(filename, () => now);
+  t.after(() => {
+    game.close();
+    rmSync(directory, { recursive: true });
+  });
+  completeTutorial(game);
+  const read = () => game.read('42');
+  const apply = action => game.apply('42', read().version, action, read().day);
+  const interact = event => respond(event, app, scope, game);
+  const controls = card => card.components.flatMap(row => row.components);
+  const press = async (card, label) => {
+    const target = controls(card).find(component => component.label === label);
+    assert.ok(target, label);
+    const next = await interact({ ...button, customId: target.custom_id });
+    assert.ok(next.content.length <= 2000 && next.components.length <= 5);
+    assert.ok(controls(next).every(control => control.custom_id.length <= 100));
+    return next;
+  };
+  const hub = async () => press(await interact(input), '四王遺夢');
+  const startingVersion = read().version;
+  const scenes = {
+    heart: 'red-heart-outer-corridor-v2.png', club: 'club-sky-river-v1.png',
+    spade: 'spade-rose-gate-v1.png', diamond: 'diamond-wordless-library-v1.png'
+  };
+  assert.equal(apply('story-finale').version, startingVersion);
+  assert.equal(read().profile.finaleDay, undefined);
+  for (const [key, court] of Object.entries(courts)) {
+    const prefix = key === 'heart' ? 'story' : `story-${key}`;
+    const entry = key === 'heart' ? 'heart-enter' : `heart-enter-${key}`;
+    const progress = () => courtProgress(read().profile, key);
+    const before = progress().research;
+    const preview = await press(await hub(), `探索${court.suit}王陵`);
+    assert.ok(preview.content.includes(court.name));
+    const arrived = await press(preview, `確認再入陵 · ${read().tariff.entry} 銀`);
+    assert.ok(arrived.content.includes(court.acts[0].approach));
+    assert.equal(apply('heart-enter-club').receipt, undefined);
+    assert.equal(apply(`${prefix}-read-1`).receipt, undefined);
+    game.close();
+    now += 86400000;
+    game = openGame(filename, () => now);
+    const search = await press(await interact(input), '和平調查');
+    const clue = await press(search, key === 'heart' ? '觀察停擺順序' : '查閱通行線索');
+    assert.ok(clue.content.includes(court.acts[0].search));
+    assert.ok(clue.content.includes(court.acts[0].clue));
+    const retry = await press(clue, court.acts[0].decoy);
+    if (localArt) {
+      for (const card of [preview, arrived, search, clue, retry]) {
+        assert.equal(card.embeds[0].image.url, `attachment://${scenes[key]}`);
+        assert.equal(card.embeds[0].thumbnail.url, 'attachment://traveler-single-braid-v1.png');
+      }
+    }
+    const response = discoveries[court.acts[0].room];
+    assert.ok(retry.content.includes(response.retry));
+    assert.ok(!retry.content.includes(response.result));
+    assert.equal(progress().research, before);
+    const result = await press(retry, court.acts[0].bypass);
+    assert.ok(result.content.includes(response.result));
+    assert.ok((await interact(input)).content.includes(response.result));
+    assert.equal(progress().research, before + 1);
+    const rooms = new Set();
+    while (progress().research < 31) {
+      if (read().profile.balance < read().tariff.entry) apply('sell-all');
+      const run = apply(entry);
+      assert.ok(run.receipt);
+      rooms.add(run.profile.expedition.act);
+      if (run.profile.trips.count === 2) now += 86400000;
+      const route = progress().research % 2 === 0
+        ? ['fight', 'attack', 'defend', 'attack', 'attack', 'defend', 'attack']
+        : ['investigate', 'observe', 'door'];
+      for (const step of route) assert.ok(apply(`heart-${step}`).receipt);
+      assert.equal(read().profile.expedition.result, 'success');
+      if (progress().research === 30) {
+        const discovery = await interact(input);
+        assert.ok(discovery.content.includes(court.crownNote));
+        if (localArt) {
+          const file = key === 'heart' ? 'red-heart' : key;
+          assert.equal(discovery.embeds[0].image.url, `attachment://${file}-crown-v1.png`);
+        }
+      }
+    }
+    assert.equal(rooms.size, 8);
+    assert.ok(read().profile.catalog.includes(`${court.suit}王冠`));
+    assert.equal(apply(`${prefix}-read-2`).receipt, undefined);
+    assert.equal(apply(`${prefix}-finish`).receipt, undefined);
+    assert.equal(apply(`${prefix}-loss`).receipt, undefined);
+    const shelf = await hub();
+    assert.ok(!controls(shelf).some(control => control.label === '赴四人的晚宴'));
+    if (key === 'diamond') {
+      assert.doesNotMatch(shelf.content, /裝訂成/);
+      const ending = await press(shelf, '閱讀終章');
+      assert.match(ending.content, /四座空棺/);
+      if (localArt) assert.equal(ending.embeds[0].image.url, 'attachment://finale-v1.png');
+      const version = read().version;
+      await press(shelf, '閱讀終章');
+      assert.equal(read().version, version);
+    } else assert.ok(!controls(shelf).some(control => control.label === '閱讀終章'));
+    let book = await press(await hub(), `${court.suit}遺夢錄`);
+    assert.ok(book.content.includes(court.greeting));
+    if (localArt) {
+      const version = key === 'spade' ? 'v2' : 'v1';
+      assert.equal(book.embeds[0].image.url, `attachment://${court.portrait}-first-meeting-${version}.png`);
+      if (key === 'spade') {
+        assert.match(book.content, /紅玫瑰/);
+        assert.match(book.files.find(file => file.name.startsWith('selo-')).description, /紅玫瑰/);
+      }
+    }
+    for (const [index, chapter] of court.acts.entries()) {
+      book = await press(book, `閱讀第 ${index + 1} 幕 · ${chapter.title}`);
+      assert.ok(book.content.includes(chapter.memory[0]));
+      if (localArt && index === 3) {
+        assert.equal(book.embeds[0].image.url, `attachment://${court.portrait}-fourth-act-v1.png`);
+        if (key === 'spade') assert.match(book.files.find(f => f.name.startsWith('selo-')).description, /紅玫瑰/);
+      }
+    }
+    const end = await press(book, `閱讀${court.suit}結局`);
+    assert.ok(end.content.includes(court.ending.title));
+    const beforeEndings = read().profile.balance;
+    let current = end;
+    for (const [branch, label] of Object.entries(branches)) {
+      const option = alternateEndings[key][branch];
+      const alternate = await press(current, `${label} · ${option.choice}`);
+      assert.ok(alternate.content.includes(option.memory[0]));
+      current = await press(alternate, '回到圓滿結局');
+      const savedVersion = read().version;
+      const again = await press(current, `${label} · 重讀〈${option.title}〉`);
+      assert.ok(again.content.includes(option.memory[0]));
+      assert.equal(read().version, savedVersion);
+      assert.equal(read().profile.balance, beforeEndings);
+    }
+    const shelfAgain = await press(end, '回遺夢錄');
+    const menu = controls(shelfAgain).find(component => component.options);
+    assert.equal(menu.options.length, 8);
+    const version = read().version;
+    const reread = await interact({ ...button, isButton: () => false, isStringSelectMenu: () => true,
+      customId: menu.custom_id, values: ['2'] });
+    assert.ok(reread.content.includes(court.acts[1].memory[0]));
+    assert.equal(read().version, version);
+    now += 86400000;
+  }
+  assert.match((await hub()).content, /裝訂成/);
+  const beforeAlbum = read().version;
+  let album = await press(await interact(input), '角色與背包');
+  for (const [key, court] of Object.entries(courts)) {
+    if (key !== 'heart') album = await press(album, `${court.suit}王冠`);
+    assert.ok(album.content.includes(court.crownNote));
+    assert.ok(controls(album).find(item => item.label === `${court.suit}王冠`).disabled);
+    if (localArt) {
+      const file = key === 'heart' ? 'red-heart' : key;
+      assert.equal(album.embeds[0].image.url, `attachment://${file}-crown-v1.png`);
+    }
+    assert.equal(read().version, beforeAlbum);
+  }
+  assert.match((await press(await hub(), '重讀終章')).content, /四座空棺/);
+  const invitation = await hub();
+  const dinner = await press(invitation, '赴四人的晚宴');
+  assert.match(dinner.content, /第五張椅子/);
+  if (localArt) assert.equal(dinner.embeds[0].image.url, 'attachment://dinner-v1.png');
+  const afterDinner = read().version;
+  await press(invitation, '赴四人的晚宴');
+  assert.match((await press(await hub(), '重讀晚宴')).content, /第五張椅子/);
+  assert.equal(read().version, afterDinner);
+  assert.equal(game.read('84').profile, null);
 });

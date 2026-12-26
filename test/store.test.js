@@ -5,8 +5,11 @@ import { DatabaseSync } from 'node:sqlite';
 import { test } from 'node:test';
 import { pathToFileURL } from 'node:url';
 import assert from 'node:assert/strict';
-import { gameDay, tripsUsed } from '../src/first-night.js';
+import { advance, cottagePrice, gameDay, tripsUsed, residence } from '../src/first-night.js';
 import { lifeState } from '../src/life.js';
+import { marketQuote, tariffFor } from '../src/market.js';
+import { redHeartActs, redHeartCrown } from '../src/red-heart-story.js';
+import { advanceCase, investigationsUsed } from '../src/residents.js';
 import { openGame } from '../src/store.js';
 
 const player = '42';
@@ -27,8 +30,60 @@ function finishTutorial(game, id = player) {
   return game.apply(id, state.version, 'report');
 }
 
-test('each clue converges on the same entry and optional sale stays separate', t => {
+test('housing upgrades bind to one address at a time and retain the full purchase cost', t => {
   const game = openGame(':memory:');
+  t.after(() => game.close());
+  let profile = { ...finishTutorial(game).profile, balance: 113300 };
+  assert.equal(advance(profile, 'house-upgrade-5', null, 'start').profile, undefined);
+  for (const [i, cost] of [1000, 3300, 13000, 29400, 66600].entries()) {
+    const action = i === 0 ? 'house-buy' : `house-upgrade-${i + 1}`;
+    if (i > 0) assert.equal(advance(profile, action, null, profile.moveDay).profile, undefined);
+    const day = gameDay(Date.UTC(2026, 11, 25 + i));
+    assert.equal(advance({ ...profile, balance: cost - 1 }, action, null, day).profile, undefined);
+    const result = advance(profile, action, null, day);
+    assert.equal(result.silver, -cost);
+    profile = result.profile;
+    assert.equal(residence(profile).invested + profile.balance, 113300);
+    assert.equal(advance(profile, action, null, day).profile, undefined);
+  }
+  assert.equal(profile.lodging, '專屬古堡');
+  assert.equal(profile.balance, 0);
+  assert.equal(residence(profile).next, undefined);
+});
+
+test('tier changes use only prior day activity receipts, keep daily rates shared and reject yesterday’s entry fee', t => {
+  let now = Date.parse('2026-12-26T04:59:59.999+08:00');
+  const game = openGame(':memory:', () => now);
+  t.after(() => game.close());
+  finishTutorial(game);
+  finishTutorial(game, 'new');
+  const read = () => game.read(player);
+  for (let day = 0; day < 23; day++) {
+    for (let count = 0; count < 3; count++) {
+      const { version } = read();
+      const paid = game.apply(player, version, 'life-gather');
+      assert.ok(paid.receipt);
+      assert.equal(game.apply(player, version, 'life-gather').receipt.id, paid.receipt.id);
+    }
+    assert.equal(read().tariff.entry, 6);
+    if (day < 22) now += 86400000;
+  }
+  const old = read();
+  now++;
+  const updated = read();
+  assert.equal(updated.tariff.entry, 8);
+  assert.equal(game.read('new').tariff.entry, 6);
+  assert.deepEqual(updated.quote, marketQuote(updated.day, tariffFor(70)));
+  assert.equal(game.apply(player, old.version, 'heart-enter', old.day).version, old.version);
+  const confirmed = game.apply(player, old.version, 'heart-enter', updated.day);
+  assert.equal(confirmed.receipt.silver, -8);
+  assert.equal(confirmed.profile.balance, old.profile.balance - 8);
+  assert.deepEqual([69, 70, 299, 300, 899, 900, 1799, 1800].map(n => tariffFor(n).base),
+    [14, 20, 20, 29, 29, 41, 41, 54]);
+});
+
+test('each clue converges on the same entry and optional sale stays separate', t => {
+  const game = openGame(':memory:', () => Date.parse('2026-12-28T12:00:00+08:00'));
   t.after(() => game.close());
   for (const clue of ['tracks', 'gear', 'witness']) {
     const enrolled = enroll(game, clue);
@@ -42,7 +97,7 @@ test('each clue converges on the same entry and optional sale stays separate', t
     const reported = game.apply(clue, cleared.version, 'report');
     assert.equal(reported.profile.balance, 174);
     assert.equal(reported.profile.materials, 2);
-    const sold = game.apply(clue, reported.version, 'sell-all');
+    const sold = game.apply(clue, reported.version, 'sell-all', reported.day);
     assert.equal(sold.profile.balance, 202);
     assert.equal(sold.profile.materials, 0);
     assert.deepEqual(sold.profile.catalog, ['銀兔齒輪']);
@@ -277,7 +332,7 @@ test('all three life jobs share a quota, and only successful jobs consume it', t
     assert.equal(exhausted.version, crafted.version);
   }
   const expedition = game.apply(player, crafted.version, 'heart-enter');
-  const midExpedition = game.apply(player, expedition.version, 'life-sell-fish-one');
+  const midExpedition = game.apply(player, expedition.version, 'life-sell-fish-one', expedition.day);
   assert.match(midExpedition.notice, /結束目前的王陵探索/);
   assert.deepEqual(midExpedition.profile.life, crafted.profile.life);
 });
@@ -293,14 +348,14 @@ test('life stock and mastery survive reopening at 05:00 and sales do not spend a
   });
   let state = finishTutorial(game);
   for (let use = 0; use < 3; use += 1) state = game.apply(player, state.version, 'life-gather');
-  const firstSale = game.apply(player, state.version, 'life-sell-herbs-one');
-  assert.equal(firstSale.profile.balance, 188);
+  const firstSale = game.apply(player, state.version, 'life-sell-herbs-one', state.day);
+  assert.equal(firstSale.profile.balance, 192);
   assert.equal(firstSale.profile.life.used, 3);
   assert.equal(firstSale.profile.life.stock.herbs, 2);
-  assert.equal(game.apply(player, state.version, 'life-sell-herbs-one').receipt.id, firstSale.receipt.id);
-  const staleAll = game.apply(player, state.version, 'life-sell-herbs-all');
+  assert.equal(game.apply(player, state.version, 'life-sell-herbs-one', state.day).receipt.id, firstSale.receipt.id);
+  const staleAll = game.apply(player, state.version, 'life-sell-herbs-all', state.day);
   assert.equal(staleAll.version, firstSale.version);
-  assert.equal(staleAll.profile.balance, 188);
+  assert.equal(staleAll.profile.balance, 192);
   game.close();
 
   now += 1;
@@ -310,12 +365,17 @@ test('life stock and mastery survive reopening at 05:00 and sales do not spend a
   assert.deepEqual(lifeState(resumed.profile, resumed.day), {
     day: '2026-12-27', used: 0, stock: { herbs: 2 }, mastery: { gather: 75 }
   });
-  const sale = game.apply(player, resumed.version, 'life-sell-herbs-all');
-  assert.equal(sale.receipt.silver, 28);
+  assert.equal(game.apply(player, state.version, 'life-sell-herbs-one', state.day).receipt.id, firstSale.receipt.id);
+  const expired = game.apply(player, resumed.version, 'life-sell-herbs-all', state.day);
+  assert.match(expired.notice, /新價格/);
+  assert.equal(expired.version, resumed.version);
+  assert.equal(expired.profile.life.stock.herbs, 2);
+  const sale = game.apply(player, resumed.version, 'life-sell-herbs-all', resumed.day);
+  assert.equal(sale.receipt.silver, 20);
   assert.equal(sale.profile.life.used, 0);
-  assert.equal(sale.profile.balance, 216);
-  assert.equal(game.apply(player, resumed.version, 'life-sell-herbs-all').receipt.id, sale.receipt.id);
-  const emptySale = game.apply(player, sale.version, 'life-sell-herbs-one');
+  assert.equal(sale.profile.balance, 212);
+  assert.equal(game.apply(player, resumed.version, 'life-sell-herbs-all', resumed.day).receipt.id, sale.receipt.id);
+  const emptySale = game.apply(player, sale.version, 'life-sell-herbs-one', sale.day);
   assert.match(emptySale.notice, /沒有鐘樓藥草可出售/);
   assert.equal(emptySale.version, sale.version);
   const nextDay = game.apply(player, sale.version, 'life-fish');
@@ -323,3 +383,241 @@ test('life stock and mastery survive reopening at 05:00 and sales do not spend a
   assert.equal(nextDay.profile.life.stock.fish, 1);
   assert.equal(nextDay.profile.life.mastery.gather, 75);
 });
+
+test('daily buyback quotes are shared, bounded and stable within each Taiwan game day', t => {
+  let now = Date.parse('2026-12-26T20:59:59.999Z');
+  const game = openGame(':memory:', () => now);
+  t.after(() => game.close());
+  const first = finishTutorial(game);
+  const second = finishTutorial(game, 'other');
+  assert.deepEqual(first.quote, second.quote);
+  assert.equal(first.quote.material, 18);
+
+  now += 1;
+  const updated = game.read(player);
+  assert.deepEqual(updated.quote, game.read('other').quote);
+  assert.equal(updated.quote.material, 10);
+  const legacy = game.apply(player, first.version, 'sell-one');
+  assert.match(legacy.notice, /新價格/);
+  assert.equal(legacy.profile.materials, 2);
+  now += 60 * 60 * 1000;
+  assert.deepEqual(game.read(player).quote, updated.quote);
+
+  let prior = updated.quote;
+  for (let offset = 1; offset <= 62; offset += 1) {
+    const current = marketQuote(gameDay(now + offset * 86_400_000));
+    const base = { material: 14, herbs: 14, fish: 14, salve: 28 };
+    for (const [item, price] of Object.entries(current)) {
+      assert.ok(price >= base[item] * 0.7 && price <= base[item] * 1.3);
+      assert.notEqual(price, prior[item]);
+    }
+    prior = current;
+  }
+});
+
+test('material sale proceeds buy one cottage, including exactly 1,000 silver', t => {
+  const dir = mkdtempSync(join(tmpdir(), 'duskbell-housing-'));
+  const filename = join(dir, 'test.sqlite');
+  let now = Date.parse('2026-12-26T12:00:00+08:00');
+  let game = openGame(filename, () => now);
+  t.after(() => {
+    game.close();
+    rmSync(dir, { recursive: true });
+  });
+  let state = finishTutorial(game);
+  const unaffordable = game.apply(player, state.version, 'house-buy');
+  assert.match(unaffordable.notice, /銀幣不足/);
+  assert.equal(unaffordable.version, state.version);
+  assert.equal(unaffordable.profile.lodging, '旅館（免費）');
+
+  const exact = advance({ ...state.profile, balance: cottagePrice }, 'house-buy', undefined, state.day, state.quote);
+  assert.equal(exact.profile.balance, 0);
+  assert.equal(exact.profile.lodging, '溫馨小屋');
+
+  state = game.apply(player, state.version, 'sell-all', state.day);
+  for (let day = 0; day < 40 && state.profile.balance < cottagePrice; day += 1) {
+    now += 86_400_000;
+    for (let used = 0; used < 3; used += 1) state = game.apply(player, state.version, 'life-gather');
+    state = game.apply(player, state.version, 'life-sell-herbs-all', state.day);
+  }
+  assert.ok(state.profile.balance >= cottagePrice);
+  const bought = game.apply(player, state.version, 'house-buy');
+  assert.equal(bought.profile.lodging, '溫馨小屋');
+  assert.equal(bought.profile.balance, state.profile.balance - 1000);
+  assert.equal(bought.receipt.silver, -1000);
+  game.close();
+
+  now += 86_400_000;
+  game = openGame(filename, () => now);
+  const resumed = game.read(player);
+  assert.equal(resumed.profile.lodging, '溫馨小屋');
+  assert.equal(resumed.profile.balance, bought.profile.balance);
+  assert.equal(game.apply(player, state.version, 'house-buy').receipt.id, bought.receipt.id);
+  const again = game.apply(player, resumed.version, 'house-buy');
+  assert.match(again.notice, /溫馨小屋/);
+  assert.equal(again.version, resumed.version);
+  assert.equal(again.profile.balance, bought.profile.balance);
+  assert.equal(game.receipts(player).filter(receipt => receipt.silver === -1000).length, 1);
+});
+
+test('case proofs are independent, consume two checks, and share the tutorial report limit', t => {
+  let now = Date.parse('2026-12-26T20:59:59.999Z');
+  const game = openGame(':memory:', () => now);
+  t.after(() => game.close());
+  assert.equal(game.apply(player, 0, 'case-accept').profile, null);
+  const tutorial = finishTutorial(game);
+  const accepted = game.apply(player, tutorial.version, 'case-accept');
+  assert.equal(accepted.profile.purseCase.acceptedDay, accepted.day);
+  assert.equal(investigationsUsed(accepted.profile, accepted.day), 0);
+  assert.match(game.apply(player, accepted.version, 'case-report').notice, /證詞與物證都齊/);
+
+  const statement = game.apply(player, accepted.version, 'case-witness');
+  assert.equal(statement.profile.purseCase.witness.day, statement.day);
+  assert.equal(statement.profile.purseCase.evidence, undefined);
+  assert.equal(investigationsUsed(statement.profile, statement.day), 1);
+  const replayed = game.apply(player, accepted.version, 'case-witness');
+  assert.equal(replayed.receipt.id, statement.receipt.id);
+  assert.equal(investigationsUsed(replayed.profile, replayed.day), 1);
+  const repeatedCheck = game.apply(player, statement.version, 'case-witness');
+  assert.match(repeatedCheck.notice, /已記下船夫的證詞/);
+  assert.equal(repeatedCheck.version, statement.version);
+  const atLimit = { ...statement.profile, investigations: { day: statement.day, count: 2 } };
+  assert.match(advanceCase(atLimit, 'case-evidence', statement.day).notice, /查證額度已用完/);
+
+  const found = game.apply(player, statement.version, 'case-evidence');
+  assert.equal(investigationsUsed(found.profile, found.day), 2);
+  assert.equal(found.profile.purseCase.evidence.day, found.day);
+  assert.equal(found.profile.balance, 174);
+  assert.deepEqual(found.profile.catalog, tutorial.profile.catalog);
+  const blocked = game.apply(player, found.version, 'case-report');
+  assert.match(blocked.notice, /交差額度已用完/);
+  assert.equal(blocked.version, found.version);
+  assert.equal(blocked.profile.purseCase.closedDay, undefined);
+  assert.equal(blocked.profile.balance, 174);
+
+  now += 1;
+  const closed = game.apply(player, found.version, 'case-report');
+  assert.equal(closed.profile.purseCase.closedDay, '2026-12-27');
+  assert.equal(closed.profile.reportDay, '2026-12-27');
+  assert.equal(closed.profile.balance, 204);
+  assert.equal(closed.profile.experience, 42);
+  assert.equal(investigationsUsed(closed.profile, closed.day), 0);
+  assert.equal(game.apply(player, found.version, 'case-report').receipt.id, closed.receipt.id);
+  now += 86_400_000;
+  const again = game.apply(player, closed.version, 'case-report');
+  assert.match(again.notice, /已經收回錢袋/);
+  assert.equal(again.profile.balance, 204);
+  assert.equal(game.receipts(player).filter(receipt => /一袋銀幣/.test(receipt.label)).length, 1);
+});
+
+test('physical evidence found first survives a SQLite restart across 05:00', t => {
+  const dir = mkdtempSync(join(tmpdir(), 'duskbell-case-'));
+  const filename = join(dir, 'test.sqlite');
+  let now = Date.parse('2026-12-26T20:59:59.999Z');
+  let game = openGame(filename, () => now);
+  t.after(() => {
+    game.close();
+    rmSync(dir, { recursive: true });
+  });
+  let state = finishTutorial(game);
+  state = game.apply(player, state.version, 'case-accept');
+  const acceptedVersion = state.version;
+  state = game.apply(player, acceptedVersion, 'case-evidence');
+  const evidenceReceipt = state.receipt.id;
+  assert.equal(state.profile.purseCase.witness, undefined);
+  assert.equal(investigationsUsed(state.profile, state.day), 1);
+  game.close();
+
+  now += 1;
+  game = openGame(filename, () => now);
+  state = game.read(player);
+  assert.equal(state.day, '2026-12-27');
+  assert.equal(state.profile.purseCase.evidence.day, '2026-12-26');
+  assert.equal(investigationsUsed(state.profile, state.day), 0);
+  assert.equal(game.apply(player, acceptedVersion, 'case-evidence').receipt.id, evidenceReceipt);
+  state = game.apply(player, state.version, 'case-witness');
+  assert.equal(state.profile.purseCase.witness.day, '2026-12-27');
+  assert.equal(investigationsUsed(state.profile, state.day), 1);
+  state = game.apply(player, state.version, 'case-report');
+  assert.equal(state.profile.purseCase.closedDay, '2026-12-27');
+  assert.equal(game.read('other').profile, null);
+});
+
+for (const route of ['fight', 'investigate']) {
+  test(`the ${route} route alone unlocks all eight memories and the red-heart ending`, t => {
+    const dir = mkdtempSync(join(tmpdir(), 'duskbell-red-heart-story-'));
+    const filename = join(dir, 'test.sqlite');
+    let now = Date.parse('2026-12-26T12:00:00+08:00');
+    let game = openGame(filename, () => now);
+    t.after(() => {
+      game.close();
+      rmSync(dir, { recursive: true });
+    });
+
+    let state = finishTutorial(game);
+    const locked = game.apply(player, state.version, 'story-read-1');
+    assert.match(locked.notice, /已解鎖/);
+    assert.equal(locked.version, state.version);
+    assert.match(game.apply(player, state.version, 'story-finish').notice, /先依序讀完/);
+    const visited = new Set();
+    const readAt = [];
+    let endingRun;
+    let lastAction;
+    for (let expectedResearch = 2; expectedResearch <= 31; expectedResearch += 1) {
+      if (tripsUsed(state.profile, state.day) === 2) {
+        now += 86_400_000;
+        state = game.read(player);
+      }
+      if (state.profile.balance < 6) state = game.apply(player, state.version, 'sell-all', state.day);
+      state = game.apply(player, state.version, 'heart-enter');
+      visited.add(state.profile.expedition.act);
+      state = game.apply(player, state.version, `heart-${route}`);
+
+      if (route === 'investigate') {
+        state = game.apply(player, state.version, 'heart-observe');
+        const wrong = game.apply(player, state.version, 'heart-wrong');
+        assert.equal(wrong.version, state.version);
+        assert.match(wrong.notice, /通行線索/);
+        lastAction = 'heart-door';
+      } else {
+        for (const action of ['attack', 'defend', 'attack', 'attack', 'defend']) {
+          state = game.apply(player, state.version, `heart-${action}`);
+        }
+        lastAction = 'heart-attack';
+      }
+      const beforeVictory = state.version;
+      state = game.apply(player, beforeVictory, lastAction);
+      assert.equal(state.profile.expedition.result, 'success');
+      assert.equal(state.profile.research, expectedResearch);
+      assert.equal(state.profile.catalog.includes(redHeartCrown), expectedResearch >= 30);
+      if (expectedResearch === 31) endingRun = { version: beforeVictory, receipt: state.receipt.id };
+
+      const act = redHeartActs[state.profile.redHeartStory?.readActs ?? 0];
+      if (expectedResearch === act?.threshold) {
+        const next = (state.profile.redHeartStory?.readActs ?? 0) + 1;
+        const unread = game.apply(player, state.version, `story-read-${next + 1}`);
+        assert.equal(unread.version, state.version);
+        state = game.apply(player, state.version, `story-read-${next}`);
+        assert.equal(state.profile.redHeartStory.readActs, next);
+        readAt.push(expectedResearch);
+      }
+    }
+
+    assert.deepEqual(readAt, [3, 5, 7, 11, 15, 19, 25, 31]);
+    assert.deepEqual([...visited], [1, 2, 3, 4, 5, 6, 7, 8]);
+    assert.equal(game.apply(player, endingRun.version, lastAction).receipt.id, endingRun.receipt);
+    const beforeEnding = state.version;
+    const ended = game.apply(player, beforeEnding, 'story-finish');
+    assert.equal(ended.profile.redHeartStory.endingDay, state.day);
+    assert.equal(ended.profile.balance, state.profile.balance);
+    assert.equal(ended.profile.catalog.filter(item => item === redHeartCrown).length, 1);
+    game.close();
+
+    now += 86_400_000;
+    game = openGame(filename, () => now);
+    const saved = game.read(player);
+    assert.deepEqual(saved.profile.redHeartStory, ended.profile.redHeartStory);
+    assert.equal(game.apply(player, beforeEnding, 'story-finish').receipt.id, ended.receipt.id);
+    assert.match(game.apply(player, saved.version, 'story-finish').notice, /已讀完/);
+  });
+}

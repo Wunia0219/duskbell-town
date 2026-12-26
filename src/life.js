@@ -1,12 +1,13 @@
-import { activeExpedition, change, prices } from './first-night.js';
+import { activeExpedition, change } from './first-night.js';
+import { experienceGain } from './progression.js';
 
 export const dailyLifeActions = 3;
 export const masteryLimit = 10000;
 
 export const lifeProducts = {
-  herbs: { name: '鐘樓藥草', unit: '份', price: prices.material },
-  fish: { name: '雲岸小魚', unit: '尾', price: prices.material },
-  salve: { name: '旅行藥膏', unit: '份', price: prices.material * 2 }
+  herbs: { name: '鐘樓藥草', unit: '份' },
+  fish: { name: '雲岸小魚', unit: '尾' },
+  salve: { name: '旅行藥膏', unit: '份' }
 };
 
 export const lifeJobs = {
@@ -37,10 +38,10 @@ function work(profile, life, jobId) {
   const item = lifeProducts[job.output];
   const gain = mastery - previousMastery;
   const label = `${job.name}完成，取得 1 ${item.unit}${item.name}${gain ? `，熟練 +${gain}` : ''}`;
-  return change({ ...profile, life: next, experience: profile.experience + 15 }, label);
+  return change({ ...profile, life: next, experience: profile.experience + experienceGain(profile, life.day, 15) }, label);
 }
 
-export function advanceLife(profile, action, day) {
+export function advanceLife(profile, action, day, quote) {
   if (profile?.stage !== 'complete') return null;
   if (activeExpedition(profile)) return { notice: '結束目前的王陵探索後才能進行生活作業或出售產物。' };
   const life = lifeState(profile, day);
@@ -53,7 +54,7 @@ export function advanceLife(profile, action, day) {
   const item = lifeProducts[itemId];
   if (!available) return { notice: `背包裡沒有${item.name}可出售。` };
   const quantity = amount === 'all' ? available : 1;
-  const total = quantity * item.price;
+  const total = quantity * quote[itemId];
   const next = { ...life, stock: { ...life.stock, [itemId]: available - quantity } };
   return change({ ...profile, life: next, balance: profile.balance + total },
     `出售${item.name} ${quantity} ${item.unit}`, total);
