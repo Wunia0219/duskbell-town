@@ -116,11 +116,14 @@ test('a single hint respects the four-point gap, actual visits and priority of u
   assert.equal(itinerary(p, 'heart'), null);
   p.research = 4;
   assert.equal(itinerary(p, 'heart').action, 'visit-club');
-  p.research = 28;
+  p.research = 18;
   p.relics = { heart: { visits: 18 } };
   assert.equal(itinerary(p, 'heart').lines.length, 1);
   p.relics.heart.visits = 19;
-  assert.match(itinerary(p, 'heart').lines[1], /未達當地 19 趟門檻/);
+  assert.match(itinerary(p, 'heart').lines[1], /改道後尚未達到鏡戰條件/);
+  p.relics.heart.visits = 18;
+  p.research = 25;
+  assert.match(itinerary(p, 'heart').lines[1], /改道後尚未達到鏡戰條件/);
   const full = almostComplete();
   assert.equal(itinerary(full, 'club').action, 'red-heart');
   assert.equal(itinerary(full, 'heart'), null);

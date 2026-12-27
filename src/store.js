@@ -9,13 +9,14 @@ import { advanceCompanion, isPetTalk } from './companions.js';
 import { advanceTheater } from './theater.js';
 import { advanceCharacter } from './character.js';
 import { answerNote } from './field-notes.js';
-import { switchWish } from './relics.js';
+import { successfulExpeditions, switchWish } from './relics.js';
 import { wearTitle } from './achievements.js';
 import { advanceHoney } from './honey.js';
 import { chooseWalk } from './town-walks.js';
 import { chooseEncounter } from './encounters.js';
 import { openExchange, orderDetails, setReminder } from './exchange.js';
 import { advanceNews } from './gazette.js';
+import { restoreBattleRecord } from './battle-recovery.js';
 
 function advanceGame({ profile, day, quote, tariff }, action, value, random, board) {
   if (action.startsWith('trade-')) return orderDetails(profile, board(), action);
@@ -40,7 +41,7 @@ function advanceGame({ profile, day, quote, tariff }, action, value, random, boa
   }
   if (action.startsWith('heart-')) return advanceRedHeart(profile, action, day, tariff, random);
   if (action.startsWith('life-')) return advanceLife(profile, action, day, quote);
-  if (action.startsWith('case-')) return advanceCase(profile, action, day, tariff);
+  if (action.startsWith('case-')) return advanceCase(profile, action, day, tariff, value);
   if (action.startsWith('pet-')) return advanceCompanion(profile, action, day);
   if (action.startsWith('story-')) return advanceStory(profile, action, day);
   return advance(profile, action, value, day, quote);
@@ -99,13 +100,31 @@ export function openGame(filename, now = Date.now, random = Math.random) {
       'life-gather', 'life-fish', 'life-craft'
     )
   `);
+  const historicalBattles = db.prepare(`
+    SELECT action, day, label FROM receipts WHERE player = ? AND (
+      action IN ('heart-enter', 'heart-enter-club', 'heart-enter-spade', 'heart-enter-diamond')
+      OR label LIKE '被%擊倒%' OR label LIKE '擊倒%'
+    ) ORDER BY version
+  `);
+  const historicalClears = db.prepare(`
+    SELECT count(*) AS total FROM receipts WHERE player = ? AND (
+      action = 'clear' OR (action LIKE 'heart-%' AND instr(label, '　普通材料 2 份') > 0)
+    )
+  `);
 
   function readAt(player, timestamp) {
     const day = gameDay(timestamp);
     const row = load.get(player);
     const tariff = tariffFor(priorActivities.get(player, day).total);
-    return { day, tariff, quote: marketQuote(day, tariff), version: row?.version ?? 0,
-      profile: row ? JSON.parse(row.profile) : null };
+    const profile = row ? JSON.parse(row.profile) : null;
+    if (profile?.stage === 'complete' && !profile.battleRecord && (profile.expedition || profile.firstVisits)) {
+      profile.battleRecord = restoreBattleRecord(profile, historicalBattles.all(player));
+    }
+    if (profile?.stage === 'complete' && profile.successfulTrips === undefined && (profile.expedition || profile.relics)) {
+      // Earlier research caps could hide additional clears before visits were saved.
+      profile.successfulTrips = Math.max(successfulExpeditions(profile), historicalClears.get(player).total);
+    }
+    return { day, tariff, quote: marketQuote(day, tariff), version: row?.version ?? 0, profile };
   }
 
   function apply(player, expectedVersion, action, value) {

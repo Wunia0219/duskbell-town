@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import { existsSync, mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { DatabaseSync } from 'node:sqlite';
 import { Collection, ComponentType as Type, ContainerBuilder, MessageFlags, Routes } from 'discord.js';
 import { openGame } from '../src/store.js';
 import { courts, courtProgress } from '../src/courts.js';
@@ -12,6 +13,10 @@ import { companions } from '../src/companion-stories.js';
 import { notes, answerNote, fieldScene } from '../src/field-notes.js';
 import { reports } from '../src/gazette-stories.js';
 import { contracts } from '../src/exchange.js';
+import { advanceRedHeart, combatTurn } from '../src/red-heart.js';
+import { drawCourtBattle } from '../src/court-battles.js';
+import { character, xpForLevel } from '../src/character.js';
+import { advanceCase } from '../src/residents.js';
 import { renderCard } from '../src/town-card.js';
 import { respond, readScope, checkIdentity, town } from '../src/town.js';
 
@@ -626,7 +631,7 @@ test('private wish cards retain two drops after reopening, rollover and replay w
   const directory = mkdtempSync(join(tmpdir(), 'relics-'));
   const filename = join(directory, 'test.sqlite');
   let now = Date.parse('2026-12-27T04:59:59.999+08:00');
-  const rolls = [0.61, 0, 0.99, 0.99, 0];
+  const rolls = [0.61, 0, 0.99, 0.99, 0, 0];
   let game = openGame(filename, () => now, () => rolls.shift());
   t.after(() => {
     game.close();
@@ -756,7 +761,7 @@ test('companion journal previews all eight, shares one daily interaction and res
   const directory = mkdtempSync(join(tmpdir(), 'duskbell-companions-'));
   const file = join(directory, 'test.sqlite');
   let now = Date.parse('2026-12-27T04:59:59.999+08:00');
-  let game = openGame(file, () => now);
+  let game = openGame(file, () => now, () => 0);
   t.after(() => {
     game.close();
     rmSync(directory, { recursive: true });
@@ -934,6 +939,814 @@ test('a completed tutorial save opens the private red-heart card with either rou
     .every(component => !component.label.startsWith('確認再入陵')));
 });
 
+test('a private red-heart boss telegraphs both strikes, resumes after 05:00 and settles once', async t => {
+  const directory = mkdtempSync(join(tmpdir(), 'red-heart-boss-'));
+  const file = join(directory, 'test.sqlite');
+  let now = Date.parse('2026-12-27T04:59:59.999+08:00');
+  let game = openGame(file, () => now, () => 0.85);
+  t.after(() => {
+    game.close();
+    rmSync(directory, { recursive: true });
+  });
+  completeTutorial(game);
+  const read = () => game.read('42');
+  const interact = event => respond(event, app, scope, game);
+  const click = (card, label) => ({ ...button, customId: card.components.flatMap(row => row.components)
+    .find(component => component.label.startsWith(label)).custom_id });
+  const press = (card, label) => interact(click(card, label));
+  const reopen = timestamp => {
+    game.close();
+    now = timestamp;
+    game = openGame(file, () => now, () => assert.fail('an existing trip must not draw again'));
+  };
+
+  assert.ok(game.apply('42', read().version, 'pet-slime-invite').receipt);
+  let card = await press(await interact(input), '再探紅心王陵');
+  card = await press(card, '確認再入陵');
+  assert.match(card.content, /正面遭遇 · 首領.*共 3 波/);
+  const departed = read();
+  reopen(now + 1);
+  assert.notEqual(read().day, departed.day);
+  assert.deepEqual(read().profile, departed.profile);
+  card = await press(await interact(input), '回合戰鬥');
+  assert.match(card.content, /首領遭遇 · 第 1\/3 波[\s\S]*巡廊銀兔 7\/7/);
+  card = await press(card, '攻擊');
+  assert.match(card.content, /重擊將造成 4 點傷害，防禦可降至 1 點/);
+  card = await press(card, '防禦');
+  const waveClear = click(card, '黏液減速');
+  card = await interact(waveClear);
+  assert.match(card.content, /第 2\/3 波[\s\S]*第 1 回合[\s\S]*生命 11\/12[\s\S]*雙兔前衛 9\/9/);
+  assert.match(card.content, /這趟已用過「黏液減速」/);
+  const secondWave = read();
+  assert.equal(secondWave.profile.research, departed.profile.research);
+  assert.equal(secondWave.profile.materials, departed.profile.materials);
+  assert.match((await interact(waveClear)).content, /已處理/);
+  assert.deepEqual(read(), secondWave);
+
+  await press(card, '攻擊');
+  const midWave = read();
+  reopen(now + 86_400_000);
+  assert.notEqual(read().day, midWave.day);
+  assert.deepEqual(read().profile, midWave.profile);
+  card = await interact(input);
+  assert.match(card.content, /第 2\/3 波[\s\S]*第 2 回合[\s\S]*雙兔前衛 7\/9/);
+  assert.match(card.content, /出發日 2026-12-26/);
+  assert.match(card.content, /王陵剩 2 趟/);
+
+  for (const action of ['防禦', '攻擊', '攻擊']) card = await press(card, action);
+  assert.match(card.content, /第 3\/3 波[\s\S]*下回合的雙兔合擊將造成 12 點傷害，防禦可降至 3 點/);
+  const hasInterrupt = card => card.components.some(row => row.components.some(item => item.label === '打斷蓄力'));
+  assert.ok(hasInterrupt(card));
+  const beforeHit = read().profile.expedition.health;
+  card = await press(card, '攻擊');
+  assert.match(card.content, /雙兔合擊將造成 12 點傷害，防禦可降至 3 點/);
+  assert.ok(!hasInterrupt(card));
+  card = await press(card, '防禦');
+  assert.equal(read().profile.expedition.health, beforeHit - 3);
+  card = await press(card, '攻擊');
+  assert.match(card.content, /下回合的落鐘震盪將造成 9 點傷害，防禦可降至 0 點/);
+  assert.ok(!hasInterrupt(card));
+  const locked = read();
+  assert.equal(game.apply('42', locked.version, 'heart-interrupt').receipt, undefined);
+  assert.deepEqual(read(), locked);
+  card = await press(card, '吃黑麥麵包');
+  const beforeBell = read().profile.expedition.health;
+  card = await press(card, '防禦');
+  assert.match(card.content, /你擋下了雙兔工坊統領的落鐘震盪/);
+  assert.equal(read().profile.expedition.health, beforeBell);
+
+  card = await press(card, '攻擊');
+  const interrupt = click(card, '打斷蓄力');
+  card = await interact(interrupt);
+  assert.match(card.content, /露出破綻，現在攻擊能造成 5 點傷害[\s\S]*打斷雙兔工坊統領的雙兔合擊/);
+  const broken = read();
+  reopen(now + 86_400_000);
+  assert.deepEqual(read().profile, broken.profile);
+  card = await interact(interrupt);
+  assert.match(card.content, /已處理/);
+  assert.match(card.content, /露出破綻，現在攻擊能造成 5 點傷害/);
+  assert.ok(!hasInterrupt(card));
+  card = await press(card, '攻擊');
+  assert.equal(read().profile.expedition.health, beforeBell);
+  assert.match(card.content, /雙兔工坊統領 1\/18/);
+
+  const lastPress = click(card, '攻擊');
+  card = await interact(lastPress);
+  assert.match(card.content, /擊倒雙兔工坊統領[\s\S]*普通材料 2 份/);
+  const victory = read();
+  assert.equal(victory.profile.expedition.result, 'success');
+  assert.equal(victory.profile.research, departed.profile.research + 1);
+  assert.equal(victory.profile.materials, departed.profile.materials + 2);
+  assert.equal(victory.profile.balance, departed.profile.balance);
+  assert.deepEqual(victory.profile.trips, departed.profile.trips);
+  assert.deepEqual(victory.profile.expedition.drops, departed.profile.expedition.drops);
+  assert.deepEqual(victory.profile.expedition.battle.waves, departed.profile.expedition.battle.waves);
+  assert.match((await interact(lastPress)).content, /已處理/);
+  assert.deepEqual(read(), victory);
+});
+
+test('a private spade boss exposes its formation windows and resumes a broken line after 05:00', async t => {
+  const directory = mkdtempSync(join(tmpdir(), 'spade-boss-'));
+  const file = join(directory, 'test.sqlite');
+  let now = Date.parse('2026-12-27T04:59:59.999+08:00');
+  let game = openGame(file, () => now, () => 0.85);
+  t.after(() => {
+    game.close();
+    rmSync(directory, { recursive: true });
+  });
+  completeTutorial(game);
+  const read = () => game.read('42');
+  const interact = event => respond(event, app, scope, game);
+  const controls = card => card.components.flatMap(row => row.components);
+  const click = (card, label) => {
+    const control = controls(card).find(item => item.label.startsWith(label));
+    assert.ok(control, label);
+    return { ...button, customId: control.custom_id };
+  };
+  const press = (card, label) => interact(click(card, label));
+  const hasBreak = card => controls(card).some(item => item.label === '破陣');
+
+  const hub = await press(await interact(input), '四王遺夢');
+  const preview = await press(hub, '探索黑桃王陵');
+  assert.match(preview.content, /正面戰鬥有 1～3 波/);
+  let card = await press(preview, '確認再入陵');
+  assert.match(card.content, /正面遭遇 · 首領.*共 3 波/);
+  const departed = read();
+  card = await press(card, '回合戰鬥');
+  assert.match(card.content, /第 1\/3 波[\s\S]*白薔門侍衛 6\/6[\s\S]*盾陣完整，攻擊傷害 −1/);
+  assert.ok(hasBreak(card));
+  card = await press(card, '攻擊');
+  assert.match(card.content, /白薔門侍衛 5\/6[\s\S]*列盾突刺將造成 4 點傷害，防禦可降至 1 點/);
+  assert.ok(!hasBreak(card));
+  for (const action of ['防禦', '攻擊']) card = await press(card, action);
+
+  assert.match(card.content, /第 2\/3 波[\s\S]*黑羽掌旗騎士 9\/9/);
+  card = await press(card, '破陣');
+  assert.match(card.content, /第 2 回合[\s\S]*黑羽掌旗騎士 9\/9[\s\S]*列盾突刺將造成 8 點傷害[\s\S]*盾陣已破/);
+  assert.ok(!hasBreak(card));
+  for (const action of ['防禦', '攻擊', '攻擊']) card = await press(card, action);
+
+  assert.match(card.content, /第 3\/3 波[\s\S]*下回合的交盾突進將造成 12 點傷害，防禦可降至 3 點[\s\S]*盾陣完整/);
+  assert.ok(hasBreak(card));
+  assert.ok(!controls(card).some(item => item.label === '打斷蓄力'));
+  card = await press(card, '攻擊');
+  const beforeRush = read().profile.expedition.health;
+  card = await press(card, '防禦');
+  assert.equal(read().profile.expedition.health, beforeRush - 3);
+  card = await press(card, '攻擊');
+  assert.match(card.content, /下回合的黑羽回鋒將造成 10 點傷害，防禦可降至 1 點[\s\S]*盾陣完整/);
+  assert.ok(!hasBreak(card));
+  const locked = read();
+  assert.equal(game.apply('42', locked.version, 'heart-break-formation').receipt, undefined);
+  assert.deepEqual(read(), locked);
+  card = await press(card, '吃黑麥麵包');
+  const beforeSlash = read().profile.expedition.health;
+  card = await press(card, '防禦');
+  assert.equal(read().profile.expedition.health, beforeSlash - 1);
+  card = await press(card, '攻擊');
+
+  const breakAction = click(card, '破陣');
+  await interact(breakAction);
+  const broken = read();
+  assert.equal(broken.profile.expedition.formationBroken, true);
+  assert.equal(broken.profile.materials, departed.profile.materials);
+  assert.equal(courtProgress(broken.profile, 'spade').research, 0);
+  game.close();
+  now++;
+  game = openGame(file, () => now, () => assert.fail('an existing spade trip must not draw again'));
+  assert.notEqual(read().day, broken.day);
+  assert.deepEqual(read().profile, broken.profile);
+  card = await interact(breakAction);
+  assert.match(card.content, /已處理/);
+  assert.match(card.content, /交盾突進將造成 12 點傷害[\s\S]*盾陣已破/);
+  assert.equal(read().version, broken.version);
+  card = await press(card, '防禦');
+  assert.match(card.content, /現在攻擊能造成 6 點傷害/);
+  card = await press(card, '攻擊');
+  assert.match(card.content, /黑羽團長的殘影 1\/18/);
+  assert.ok(!hasBreak(card));
+
+  const finishingBlow = click(card, '攻擊');
+  card = await interact(finishingBlow);
+  assert.match(card.content, /擊倒黑羽團長的殘影[\s\S]*黑桃研究 \+1/);
+  const victory = read();
+  assert.equal(victory.profile.materials, departed.profile.materials + 2);
+  assert.equal(courtProgress(victory.profile, 'spade').research, 1);
+  assert.equal(victory.profile.research, departed.profile.research);
+  assert.deepEqual(victory.profile.trips, departed.profile.trips);
+  assert.deepEqual(victory.profile.expedition.drops, departed.profile.expedition.drops);
+  assert.deepEqual(victory.profile.expedition.battle.waves, departed.profile.expedition.battle.waves);
+  assert.match((await interact(finishingBlow)).content, /已處理/);
+  assert.deepEqual(read(), victory);
+});
+
+test('a private club boss forecasts both tide strikes and keeps the tether through 05:00', async t => {
+  const directory = mkdtempSync(join(tmpdir(), 'club-boss-'));
+  const file = join(directory, 'test.sqlite');
+  let now = Date.parse('2026-12-27T04:59:59.999+08:00');
+  let game = openGame(file, () => now, () => 0.85);
+  t.after(() => {
+    game.close();
+    rmSync(directory, { recursive: true });
+  });
+  completeTutorial(game);
+  const read = () => game.read('42');
+  const interact = event => respond(event, app, scope, game);
+  const controls = card => card.components.flatMap(row => row.components);
+  const click = (card, label) => {
+    const control = controls(card).find(item => item.label.startsWith(label));
+    assert.ok(control, label);
+    return { ...button, customId: control.custom_id };
+  };
+  const press = (card, label) => interact(click(card, label));
+  const hasTether = card => controls(card).some(item => item.label === '繫上纜繩');
+
+  const hub = await press(await interact(input), '四王遺夢');
+  const preview = await press(hub, '探索梅花王陵');
+  let card = await press(preview, '確認再入陵');
+  assert.match(card.content, /正面遭遇 · 首領.*共 3 波/);
+  const departure = read();
+  card = await press(card, '回合戰鬥');
+  assert.match(card.content, /第 1\/3 波[\s\S]*懸舟守衛 7\/7[\s\S]*潮汐 · 漲潮/);
+  card = await press(card, '攻擊');
+  assert.match(card.content, /順潮槍擊將造成 4 點傷害[\s\S]*潮汐 · 滿潮[\s\S]*攻擊傷害 −1/);
+  card = await press(card, '攻擊');
+  assert.match(card.content, /懸舟守衛 4\/7[\s\S]*攻擊能造成 7 點傷害[\s\S]*潮汐 · 退潮/);
+  assert.equal(read().profile.expedition.health, 8);
+  card = await press(card, '攻擊');
+  assert.match(card.content, /第 2\/3 波[\s\S]*潮汐 · 漲潮/);
+  for (const action of ['攻擊', '防禦', '攻擊']) card = await press(card, action);
+
+  assert.match(card.content, /第 3\/3 波[\s\S]*下回合的潮牆拍岸將造成 12 點傷害，防禦可降至 3 點/);
+  assert.ok(!hasTether(card));
+  const wall = read();
+  assert.equal(game.apply('42', wall.version, 'heart-tether').receipt, undefined);
+  assert.deepEqual(read(), wall);
+  card = await press(card, '吃黑麥麵包');
+  const beforeWall = read().profile.expedition.health;
+  card = await press(card, '防禦');
+  assert.equal(read().profile.expedition.health, beforeWall - 3);
+  card = await press(card, '攻擊');
+  assert.match(card.content, /下回合的倒懸回流將造成 10 點傷害，防禦可降至 6 點/);
+  assert.ok(hasTether(card));
+
+  const beforeCurrent = read();
+  const exposed = advanceRedHeart(beforeCurrent.profile, 'heart-defend', beforeCurrent.day).profile;
+  const braced = advanceRedHeart(exposed, 'heart-defend', beforeCurrent.day).profile;
+  assert.equal(braced.expedition.health, beforeCurrent.profile.expedition.health - 6);
+  const tie = click(card, '繫上纜繩');
+  card = await interact(tie);
+  assert.match(card.content, /倒懸回流來了，繫好的纜繩可抵消這次傷害/);
+  assert.ok(!hasTether(card));
+  const tethered = read();
+  assert.equal(tethered.profile.materials, departure.profile.materials);
+  assert.equal(courtProgress(tethered.profile, 'club').research, 0);
+  game.close();
+  now++;
+  game = openGame(file, () => now, () => assert.fail('an existing club trip must not draw again'));
+  assert.notEqual(read().day, tethered.day);
+  assert.deepEqual(read().profile, tethered.profile);
+  card = await interact(tie);
+  assert.match(card.content, /已處理/);
+  assert.match(card.content, /繫好的纜繩可抵消這次傷害/);
+  assert.equal(read().version, tethered.version);
+  card = await press(card, '攻擊');
+  assert.match(card.content, /引潮騎士長 14\/22[\s\S]*避開了倒懸回流/);
+  assert.equal(read().profile.expedition.health, tethered.profile.expedition.health);
+  assert.equal(read().profile.expedition.tethered, undefined);
+
+  for (const action of ['攻擊', '攻擊', '防禦']) card = await press(card, action);
+  const finish = click(card, '攻擊');
+  card = await interact(finish);
+  assert.match(card.content, /擊倒引潮騎士長[\s\S]*梅花研究 \+1/);
+  const victory = read();
+  assert.equal(victory.profile.materials, departure.profile.materials + 2);
+  assert.equal(courtProgress(victory.profile, 'club').research, 1);
+  assert.equal(victory.profile.research, departure.profile.research);
+  assert.deepEqual(victory.profile.trips, departure.profile.trips);
+  assert.deepEqual(victory.profile.expedition.drops, departure.profile.expedition.drops);
+  assert.deepEqual(victory.profile.expedition.battle.waves, departure.profile.expedition.battle.waves);
+  assert.match((await interact(finish)).content, /已處理/);
+  assert.deepEqual(read(), victory);
+});
+
+test('a private diamond boss distinguishes mirrors, reflects attacks and keeps a weakened seal through 05:00', async t => {
+  const directory = mkdtempSync(join(tmpdir(), 'diamond-boss-'));
+  const file = join(directory, 'test.sqlite');
+  let now = Date.parse('2026-12-27T04:59:59.999+08:00');
+  let game = openGame(file, () => now, () => 0.85);
+  t.after(() => {
+    game.close();
+    rmSync(directory, { recursive: true });
+  });
+  completeTutorial(game);
+  const read = () => game.read('42');
+  const interact = event => respond(event, app, scope, game);
+  const controls = card => card.components.flatMap(row => row.components);
+  const click = (card, label) => {
+    const control = controls(card).find(item => item.label === label || item.label.startsWith(`${label} ·`));
+    assert.ok(control, label);
+    return { ...button, customId: control.custom_id };
+  };
+  const press = (card, label) => interact(click(card, label));
+
+  assert.ok(game.apply('42', read().version, 'pet-slime-invite').receipt);
+  const hub = await press(await interact(input), '四王遺夢');
+  let card = await press(await press(hub, '探索方塊王陵'), '確認再入陵');
+  assert.match(card.content, /正面遭遇 · 首領.*共 3 波/);
+  const departure = read();
+  card = await press(card, '回合戰鬥');
+  assert.match(card.content, /第 1\/3 波[\s\S]*頁角書侍 7\/7[\s\S]*左鏡那本書的藍線垂出了鏡框/);
+  card = await press(card, '攻擊右鏡');
+  assert.match(card.content, /頁角書侍 7\/7[\s\S]*你打中的是倒影/);
+  const attackTurn = read();
+  assert.equal(game.apply('42', attackTurn.version, 'heart-mirror-left').receipt, undefined);
+  assert.deepEqual(read(), attackTurn);
+  for (const action of ['防禦', '攻擊']) card = await press(card, action);
+  assert.match(card.content, /右鏡那本書的藍線垂出了鏡框/);
+  card = await press(card, '攻擊右鏡');
+  assert.match(card.content, /第 2\/3 波[\s\S]*封頁書吏 9\/9/);
+  for (const action of ['攻擊右鏡', '防禦', '攻擊', '攻擊左鏡']) card = await press(card, action);
+
+  assert.match(card.content, /第 3\/3 波[\s\S]*反照墨刃將造成 8 點傷害，防禦可降至 2 點[\s\S]*合擊的傷害會被鏡面折回/);
+  card = await press(card, '攻擊左鏡');
+  const reflecting = read();
+  const healthy = { ...reflecting.profile, expedition: { ...reflecting.profile.expedition, health: 12 } };
+  for (const [action, reflected, health] of [['heart-attack', 2, 2], ['heart-assist-0', 3, 3]]) {
+    const bounced = advanceRedHeart(healthy, action, reflecting.day).profile.expedition;
+    assert.equal(bounced.enemyHealth, reflecting.profile.expedition.enemyHealth);
+    assert.equal(bounced.health, health);
+    assert.ok(bounced.detail.includes(`鏡面把 ${reflected} 點傷害折回你身上`));
+  }
+  card = await press(card, '防禦');
+  assert.equal(read().profile.expedition.health, reflecting.profile.expedition.health - 2);
+  card = await press(card, '攻擊');
+  assert.match(card.content, /蝶頁封印將造成 10 點傷害，防禦可降至 5 點[\s\S]*命中真身可讓封印降至 6 點傷害，防禦後剩 1 點/);
+  assert.match(card.content, /右鏡那本書的藍線垂出了鏡框/);
+
+  const beforeSeal = read();
+  const wrongMirror = advanceRedHeart(beforeSeal.profile, 'heart-mirror-left', beforeSeal.day).profile;
+  assert.equal(combatTurn(wrongMirror.expedition).guarded, 5);
+  const expose = click(card, '攻擊右鏡');
+  await interact(expose);
+  const weakened = read();
+  assert.equal(weakened.profile.materials, departure.profile.materials);
+  assert.equal(courtProgress(weakened.profile, 'diamond').research, 0);
+  game.close();
+  now++;
+  game = openGame(file, () => now, () => assert.fail('an existing diamond trip must not draw again'));
+  assert.notEqual(read().day, weakened.day);
+  assert.deepEqual(read().profile, weakened.profile);
+  card = await interact(expose);
+  assert.match(card.content, /已處理/);
+  assert.match(card.content, /蝶頁封印將造成 6 點傷害，防禦可降至 1 點/);
+  assert.equal(read().version, weakened.version);
+  card = await press(card, '防禦');
+  assert.equal(read().profile.expedition.health, weakened.profile.expedition.health - 1);
+  assert.equal(read().profile.expedition.mirrorExposed, undefined);
+
+  for (const action of ['攻擊', '攻擊左鏡', '防禦']) card = await press(card, action);
+  const finish = click(card, '攻擊');
+  card = await interact(finish);
+  assert.match(card.content, /擊倒鏡閣主簿[\s\S]*方塊研究 \+1/);
+  const victory = read();
+  assert.equal(victory.profile.materials, departure.profile.materials + 2);
+  assert.equal(courtProgress(victory.profile, 'diamond').research, 1);
+  assert.equal(victory.profile.research, departure.profile.research);
+  assert.deepEqual(victory.profile.trips, departure.profile.trips);
+  assert.deepEqual(victory.profile.expedition.drops, departure.profile.expedition.drops);
+  assert.deepEqual(victory.profile.expedition.battle.waves, departure.profile.expedition.battle.waves);
+  assert.match((await interact(finish)).content, /已處理/);
+  assert.deepEqual(read(), victory);
+});
+
+test('two defeats unlock free optional boss support, keep the first-win title and restore prior results', async t => {
+  const directory = mkdtempSync(join(tmpdir(), 'boss-support-'));
+  const file = join(directory, 'test.sqlite');
+  let now = Date.parse('2026-12-27T12:00:00+08:00');
+  let game = openGame(file, () => now, () => 0.9);
+  t.after(() => {
+    game.close();
+    rmSync(directory, { recursive: true });
+  });
+  completeTutorial(game);
+  const read = () => game.read('42');
+  const apply = action => game.apply('42', read().version, action, read().day);
+  const interact = event => respond(event, app, scope, game);
+  const controls = card => card.components.flatMap(row => row.components);
+  const press = (card, label) => {
+    const control = controls(card).find(item => item.label === label || item.label.startsWith(`${label} ·`));
+    assert.ok(control, label);
+    return interact({ ...button, customId: control.custom_id });
+  };
+  const defeat = entry => {
+    assert.ok(apply(entry).receipt);
+    assert.equal(apply('heart-fight-supported').receipt, undefined);
+    assert.ok(apply('heart-fight').receipt);
+    let state;
+    for (let i = 0; i < 5; i++) state = apply('heart-attack');
+    assert.equal(state.profile.expedition.result, 'defeat');
+    return state;
+  };
+
+  const first = defeat('heart-enter');
+  assert.equal(first.receipt.silver, -40);
+  assert.match((await interact(input)).content, /首次正式入陵免救援費[\s\S]*醫療 40 銀，實扣 40 銀/);
+  now += 86_400_000;
+  const second = defeat('heart-enter-club');
+  assert.equal(second.receipt.silver, -60);
+  assert.equal(second.profile.battleRecord.deaths, 2);
+
+  let card = await press(await interact(input), '再探紅心王陵');
+  card = await press(card, '確認再入陵');
+  const entered = read();
+  assert.ok(controls(card).some(control => control.label === '回合戰鬥'));
+  assert.ok(controls(card).some(control => control.label === '和平調查'));
+  card = await press(card, '接受首勝支援');
+  assert.equal(read().profile.expedition.supported, true);
+  assert.equal(read().profile.balance, entered.profile.balance);
+  assert.match(card.content, /生命 12\/12/);
+  card = await press(card, '攻擊');
+  assert.match(card.content, /重擊將造成 4 點傷害，防禦可降至 1 點/);
+  for (const action of ['防禦', '攻擊', '攻擊', '防禦', '攻擊', '攻擊']) card = await press(card, action);
+  assert.match(card.content, /第 3\/3 波[\s\S]*雙兔合擊將造成 9 點傷害，防禦可降至 2 點/);
+  for (let i = 0; i < 12 && read().profile.expedition.phase === 'fight'; i++) {
+    const { round } = read().profile.expedition;
+    card = await press(card, round % 3 === 1 ? '防禦' : '攻擊');
+  }
+  const victory = read();
+  assert.equal(victory.profile.expedition.result, 'success');
+  assert.equal(victory.profile.balance, entered.profile.balance);
+  assert.equal(victory.profile.materials, entered.profile.materials + 2);
+  assert.equal(victory.profile.battleRecord.bossWins.heart, victory.day);
+  assert.match(card.content, /取得稱號「紅心首領首勝」/);
+
+  const book = await press(await press(await press(card, '角色與背包'), '成就與稱號'), '往事');
+  const titles = controls(book).find(item => item.options?.some(option => option.value === 'boss-heart'));
+  assert.ok(titles);
+  await interact({ ...button, isButton: () => false, isStringSelectMenu: () => true,
+    customId: titles.custom_id, values: ['boss-heart'] });
+  const dressed = read();
+  assert.equal(dressed.profile.title, '紅心首領首勝');
+
+  game.close();
+  const legacy = { ...dressed.profile };
+  delete legacy.battleRecord;
+  const db = new DatabaseSync(file);
+  db.prepare('UPDATE saves SET profile = ? WHERE player = ?').run(JSON.stringify(legacy), '42');
+  db.close();
+  now += 86_400_000;
+  game = openGame(file, () => now, () => 0.9);
+  assert.deepEqual(read().profile, dressed.profile);
+  assert.ok(apply('heart-enter').receipt);
+  assert.equal(apply('heart-fight-supported').receipt, undefined);
+  assert.ok(apply('heart-retreat').receipt);
+  assert.ok(apply('heart-enter-club').receipt);
+  assert.ok(apply('heart-fight-supported').receipt);
+});
+
+test('an old boss trip can preview, decline or choose a supported mirror duel and earn its title once', async t => {
+  const directory = mkdtempSync(join(tmpdir(), 'mirror-duel-'));
+  const file = join(directory, 'test.sqlite');
+  let now = Date.parse('2026-12-27T04:59:59.999+08:00');
+  let allowDraw = true;
+  const draw = () => {
+    assert.ok(allowDraw, 'an existing trip must not draw again');
+    return 0.85;
+  };
+  let game = openGame(file, () => now, draw);
+  t.after(() => {
+    game.close();
+    rmSync(directory, { recursive: true });
+  });
+  completeTutorial(game);
+  const read = () => game.read('42');
+  const paid = game.apply('42', read().version, 'heart-enter', read().day);
+  assert.ok(paid.receipt);
+  game.close();
+  const legacy = { ...paid.profile, experience: xpForLevel(80), research: 19, relics: { heart: { visits: 19 } },
+    battleRecord: { ...paid.profile.battleRecord, deaths: 2, bossWins: { heart: '2026-12-25' } } };
+  const database = new DatabaseSync(file);
+  database.prepare('UPDATE saves SET profile = ? WHERE player = ?').run(JSON.stringify(legacy), '42');
+  database.close();
+  allowDraw = false;
+  game = openGame(file, () => now, draw);
+
+  const interact = event => respond(event, app, scope, game);
+  const controls = card => card.components.flatMap(row => row.components);
+  const click = (card, label) => {
+    const control = controls(card).find(item => item.label === label || item.label.startsWith(`${label} ·`));
+    assert.ok(control, label);
+    return { ...button, customId: control.custom_id };
+  };
+  const press = (card, label) => interact(click(card, label));
+  const depart = async card => {
+    allowDraw = true;
+    const arrived = await press(await press(card, '再探紅心王陵'), '確認再入陵');
+    allowDraw = false;
+    return arrived;
+  };
+  const win = async card => {
+    let finalPress;
+    for (let i = 0; i < 24 && read().profile.expedition.phase === 'fight'; i++) {
+      const { bread, expedition: { round, health } } = read().profile;
+      const actions = [health <= 7 && bread ? '吃黑麥麵包' : '攻擊', '防禦', '攻擊'];
+      finalPress = click(card, actions[round % 3]);
+      card = await interact(finalPress);
+    }
+    assert.equal(read().profile.expedition.result, 'success');
+    return { card, finalPress };
+  };
+
+  const arrived = read();
+  assert.deepEqual(arrived.profile.expedition, paid.profile.expedition);
+  const ordinary = advanceRedHeart(arrived.profile, 'heart-fight', arrived.day).profile.expedition;
+  assert.deepEqual(ordinary.battle, arrived.profile.expedition.battle);
+  assert.equal(ordinary.mirrorDuel, undefined);
+  let card = await press(await interact(input), '查看鏡戰');
+  assert.match(card.content, /生命比原首領多 4 點，敵方招式傷害增加 25%/);
+  assert.match(card.content, /紅心鏡戰首勝/);
+  assert.deepEqual(read(), arrived);
+  card = await press(card, '回到探索選擇');
+  assert.ok(controls(card).some(control => control.label === '和平調查'));
+  assert.deepEqual(read(), arrived);
+  card = await press(await press(card, '查看鏡戰'), '接受支援並挑戰');
+  const started = read();
+  assert.equal(started.profile.expedition.mirrorDuel, true);
+  assert.equal(started.profile.expedition.supported, true);
+  assert.deepEqual(started.profile.expedition.battle.waves.slice(0, -1), paid.profile.expedition.battle.waves.slice(0, -1));
+  assert.deepEqual(started.profile.expedition.drops, paid.profile.expedition.drops);
+  assert.deepEqual(started.profile.trips, arrived.profile.trips);
+  assert.equal(started.profile.balance, arrived.profile.balance);
+
+  for (const action of ['攻擊', '防禦', '攻擊', '攻擊', '防禦', '攻擊', '攻擊']) card = await press(card, action);
+  assert.match(card.content, /鏡戰 · 第 3\/3 波[\s\S]*旅人的鏡影 22\/22[\s\S]*雙兔合擊將造成 12 點傷害/);
+  const lastWave = read();
+  game.close();
+  now++;
+  game = openGame(file, () => now, draw);
+  assert.notEqual(read().day, lastWave.day);
+  assert.deepEqual(read().profile, lastWave.profile);
+  const first = await win(await interact(input));
+  assert.match(first.card.content, /取得稱號「紅心鏡戰首勝」/);
+  const won = read();
+  assert.equal(won.profile.mirrorWins.heart, won.day);
+  assert.deepEqual(won.profile.battleRecord.bossWins, legacy.battleRecord.bossWins);
+  assert.equal(won.profile.balance, arrived.profile.balance);
+  assert.equal(won.profile.materials, arrived.profile.materials + 2);
+  assert.match((await interact(first.finalPress)).content, /已處理/);
+  assert.deepEqual(read(), won);
+
+  card = await press(await depart(await interact(input)), '查看鏡戰');
+  assert.ok(!controls(card).some(control => control.label === '接受支援並挑戰'));
+  card = await press(await press(card, '回到探索選擇'), '和平調查');
+  const room = courts.heart.acts[read().profile.expedition.act - 1];
+  card = await press(await press(card, '查閱通行線索'), room.bypass);
+  assert.equal(read().profile.expedition.result, 'success');
+  assert.deepEqual(read().profile.mirrorWins, won.profile.mirrorWins);
+  assert.equal(read().profile.materials, won.profile.materials + 2);
+
+  now += 86_400_000;
+  card = await press(await press(await depart(await interact(input)), '查看鏡戰'), '挑戰鏡戰');
+  for (const action of ['攻擊', '防禦', '攻擊', '攻擊', '防禦', '攻擊', '攻擊']) card = await press(card, action);
+  assert.match(card.content, /雙兔合擊將造成 15 點傷害/);
+  const repeat = await win(card);
+  assert.doesNotMatch(repeat.card.content, /取得稱號「紅心鏡戰首勝」/);
+  assert.deepEqual(read().profile.mirrorWins, won.profile.mirrorWins);
+
+  const titles = await press(await press(await press(repeat.card, '角色與背包'), '成就與稱號'), '往事');
+  const select = controls(titles).find(item => item.options?.some(option => option.value === 'mirror-heart'));
+  assert.ok(select);
+  await interact({ ...button, isButton: () => false, isStringSelectMenu: () => true,
+    customId: select.custom_id, values: ['mirror-heart'] });
+  assert.equal(read().profile.title, '紅心鏡戰首勝');
+});
+
+test('an old traveler can choose professions from completed records and replay recommendations safely', async t => {
+  const directory = mkdtempSync(join(tmpdir(), 'duskbell-professions-'));
+  const file = join(directory, 'test.sqlite');
+  let now = Date.parse('2026-12-27T12:00:00+08:00');
+  let game = openGame(file, () => now, () => 0);
+  t.after(() => {
+    game.close();
+    rmSync(directory, { recursive: true });
+  });
+  completeTutorial(game);
+  const read = () => game.read('42');
+  const apply = action => game.apply('42', read().version, action, read().day);
+  const interact = event => respond(event, app, scope, game);
+  const controls = card => card.components.flatMap(row => row.components);
+  const click = (card, label) => {
+    const control = controls(card).find(item => item.label === label || item.label?.startsWith(`${label} ·`));
+    assert.ok(control, label);
+    return { ...button, customId: control.custom_id };
+  };
+  const press = (card, label) => interact(click(card, label));
+  const menu = (card, action) => controls(card).find(item => item.options && item.custom_id.endsWith(`:${action}`));
+  const select = (card, action, value) => {
+    const target = menu(card, action);
+    assert.ok(target, action);
+    return { ...button, isButton: () => false, isStringSelectMenu: () => true, customId: target.custom_id, values: [value] };
+  };
+  const build = async () => press(await press(await interact(input), '角色與背包'), '配點與裝備');
+
+  now += 86_400_000;
+  for (const action of ['case-accept', 'case-witness', 'case-evidence']) assert.ok(apply(action).receipt);
+  let card = await press(await build(), '職業手帳');
+  assert.match(card.content, /偵探 · 待完成/);
+  assert.equal(menu(card, 'profession'), undefined);
+  assert.equal(apply('build-profession-detective').receipt, undefined);
+  const report = apply('case-report');
+  assert.ok(report.receipt);
+  assert.equal(report.profile.profession, undefined);
+  for (const action of ['life-gather', 'life-fish']) assert.ok(apply(action).receipt);
+  assert.equal(apply('build-profession-artisan').receipt, undefined);
+  assert.ok(apply('life-craft').receipt);
+  const oldSave = read();
+  assert.equal(oldSave.profile.profession, undefined);
+
+  game.close();
+  game = openGame(file, () => now, () => 0);
+  assert.deepEqual(read(), oldSave);
+  card = await press(await build(), '屬性說明');
+  assert.match(card.content, /感知 10[\s\S]*合計達 24[\s\S]*魅力 10[\s\S]*合計達 28/);
+  card = await press(card, '配點與裝備');
+  assert.equal(menu(card, 'allocate').options.length, 8);
+  assert.match(menu(card, 'allocate').options.find(option => option.value === 'intellect').description, /調查提示/);
+  card = await interact(select(card, 'allocate', 'strength'));
+  card = await press(card, '穿上探索裝');
+  const beforeChoice = read();
+  card = await press(card, '職業手帳');
+  assert.deepEqual(menu(card, 'profession').options.map(option => option.value), ['detective', 'artisan']);
+  const chooseDetective = select(card, 'profession', 'detective');
+  assert.equal(await interact({ ...chooseDetective, user: { id: '84' } }), undefined);
+  card = await interact(chooseDetective);
+  assert.match(card.content, /目前身分　偵探/);
+  const chosen = read();
+  assert.deepEqual(chosen.profile, { ...beforeChoice.profile, profession: 'detective' });
+
+  const recommendation = click(card, '推薦配點 · 偵探');
+  card = await interact(recommendation);
+  const allocated = read();
+  assert.equal(character(allocated.profile).free, 0);
+  assert.equal(allocated.profile.attributes.strength, 1);
+  assert.ok(allocated.profile.attributes.sense > 0);
+  assert.equal(allocated.profile.experience, chosen.profile.experience);
+  assert.deepEqual(allocated.profile.gear, chosen.profile.gear);
+  game.close();
+  now += 86_400_000;
+  game = openGame(file, () => now, () => 0);
+  assert.match((await interact(recommendation)).content, /已處理/);
+  assert.equal(read().version, allocated.version);
+  assert.deepEqual(read().profile, allocated.profile);
+
+  card = await press(await build(), '職業手帳');
+  card = await interact(select(card, 'profession', 'artisan'));
+  assert.match(card.content, /目前身分　生活職人/);
+  const switched = read();
+  assert.match((await interact(chooseDetective)).content, /已處理/);
+  assert.deepEqual(read(), switched);
+  assert.deepEqual(switched.profile.attributes, allocated.profile.attributes);
+  card = await press(await interact(input), '再探紅心王陵');
+  card = await press(card, '確認再入陵');
+  card = await press(await press(card, '和平調查'), '觀察停擺順序');
+  await press(card, '等第三聲喀噠，推開維修門');
+  assert.equal(read().profile.expedition.result, 'success');
+  assert.equal(read().profile.expedition.observed, true);
+  assert.equal(read().profile.profession, 'artisan');
+});
+
+test('profession responses respect saved experience and scene, and replay only once after 05:00', async t => {
+  const directory = mkdtempSync(join(tmpdir(), 'duskbell-profession-responses-'));
+  const file = join(directory, 'test.sqlite');
+  let now = Date.parse('2026-12-28T04:59:59.999+08:00');
+  let game = openGame(file, () => now);
+  t.after(() => {
+    game.close();
+    rmSync(directory, { recursive: true });
+  });
+
+  const scenarios = [
+    { player: '42', profession: 'detective', proof: { purseCase: { closedDay: '2026-12-26' } }, court: 'heart',
+      action: 'heart-deduce', regular: 'heart-observe', result: /偵探筆記.*趁它剛抬手就推門/ },
+    { player: '43', profession: 'merchant', proof: { exchange: { date: '2026-12-26' } }, court: 'spade',
+      action: 'heart-audit-invitation', regular: 'heart-observe', result: /名冊覆核.*第十三席是後補的/ },
+    { player: '44', profession: 'artisan', proof: { life: { mastery: { gather: 25, fish: 25, craft: 25 } } }, court: 'club',
+      action: 'heart-rig-tether', regular: 'heart-tether', wave: 2, round: 3, result: /活結扣住石樁/ },
+    { player: '45', profession: 'guardian', proof: { battleRecord: { departures: 2, deaths: 0, bossWins: { heart: '2026-12-26' } } },
+      court: 'spade', action: 'heart-guard-counter', regular: 'heart-defend', wave: 0, round: 1, result: /護住要害.*反擊/ }
+  ];
+  const oldSaves = new Map();
+  for (const scenario of scenarios) {
+    const { player, profession, proof, court, wave, round } = scenario;
+    completeTutorial(game, player);
+    const { profile, day, tariff } = game.read(player);
+    const traveler = { ...profile, ...proof, profession,
+      ...(profession === 'merchant' && { courts: { spade: { research: 5 } } }) };
+    const entry = court === 'heart' ? 'heart-enter' : `heart-enter-${court}`;
+    const paid = advanceRedHeart(traveler, entry, day, tariff, () => 0.86).profile;
+    const legacy = advanceRedHeart(paid, wave === undefined ? 'heart-investigate' : 'heart-fight', day).profile;
+    if (wave !== undefined) {
+      legacy.expedition.battle.wave = wave;
+      legacy.expedition.enemyHealth = legacy.expedition.battle.waves[wave].health;
+      legacy.expedition.round = round;
+    }
+    assert.equal(legacy.expedition.professionResponse, undefined);
+    oldSaves.set(player, legacy);
+  }
+
+  game.close();
+  const db = new DatabaseSync(file);
+  const save = db.prepare('UPDATE saves SET profile = ? WHERE player = ?');
+  for (const [player, profile] of oldSaves) save.run(JSON.stringify(profile), player);
+  db.close();
+  const reopen = () => openGame(file, () => now, () => assert.fail('A resumed trip must not draw again'));
+  game = reopen();
+
+  const control = (card, action) => card.components.flatMap(row => row.components)
+    .find(item => item.custom_id?.endsWith(`:${action}`));
+  const savedActions = [];
+  for (const { player, profession, proof, action, regular, wave, result } of scenarios) {
+    const interact = event => respond({ ...event, user: { id: player } }, app, scope, game);
+    const before = game.read(player);
+    assert.deepEqual(before.profile.expedition, oldSaves.get(player).expedition);
+    assert.equal(before.profile.profession, profession);
+    const { expedition } = before.profile;
+    const rejects = profile => {
+      assert.equal(control(renderCard(player, { ...before, profile }), action), undefined);
+      assert.equal(advanceRedHeart(profile, action, before.day), null);
+    };
+    const locked = { ...before.profile };
+    for (const key of Object.keys(proof)) delete locked[key];
+    rejects(locked);
+    rejects({ ...before.profile, profession: undefined });
+    rejects({ ...before.profile, expedition: { ...expedition, phase: 'approach' } });
+    if (wave === undefined) rejects({ ...before.profile, expedition: { ...expedition, observed: true } });
+    else rejects({ ...before.profile, expedition: { ...expedition, round: 2 } });
+    if (profession === 'merchant') rejects({ ...before.profile, expedition: { ...expedition, act: 1 } });
+    if (profession === 'guardian') {
+      const battle = { ...drawCourtBattle('diamond', () => 0.86), wave: 2 };
+      const reflecting = { ...expedition, court: 'diamond', battle };
+      assert.equal(combatTurn(reflecting).reflectsAttack, true);
+      rejects({ ...before.profile, expedition: reflecting });
+    }
+
+    const card = await interact(input);
+    assert.ok(control(card, regular));
+    const option = control(card, action);
+    assert.ok(option);
+    const press = { ...button, customId: option.custom_id };
+    assert.equal(await respond({ ...press, user: { id: '99' } }, app, scope, game), undefined);
+    const played = await interact(press);
+    assert.match(played.content, result);
+    assert.equal(control(played, action), undefined);
+    const after = game.read(player);
+    assert.equal(after.version, before.version + 1);
+    assert.equal(after.profile.expedition.professionResponse, action);
+    assert.deepEqual(after.profile, { ...before.profile, expedition: after.profile.expedition });
+    if (wave === undefined) {
+      assert.equal(after.profile.expedition.observed, true);
+      assert.ok(control(played, 'heart-door'));
+      assert.ok(control(played, 'heart-wrong'));
+      assert.equal(expedition.bonuses.negotiate, false);
+      assert.equal(expedition.bonuses.hint, false);
+    } else {
+      const turn = combatTurn(expedition);
+      const run = after.profile.expedition;
+      assert.equal(run.round, expedition.round + 1);
+      assert.equal(run.enemyHealth, expedition.enemyHealth - turn.attack);
+      assert.equal(run.health, expedition.health - turn.guarded);
+      if (profession === 'artisan') {
+        assert.equal(run.tethered, true);
+        assert.equal(combatTurn(run).damage, 0);
+        assert.match(played.content, /繫好的纜繩可抵消/);
+      }
+      rejects({ ...after.profile, expedition: { ...expedition, professionResponse: action } });
+    }
+    savedActions.push({ player, press, after, before, action, wave });
+  }
+
+  game.close();
+  now++;
+  game = reopen();
+  for (const { player, press, after, before, action, wave } of savedActions) {
+    const reply = await respond({ ...press, user: { id: player } }, app, scope, game);
+    assert.match(reply.content, /已處理/);
+    const current = game.read(player);
+    assert.notEqual(current.day, before.day);
+    assert.equal(current.version, after.version);
+    assert.deepEqual(current.profile, after.profile);
+    assert.equal(game.apply(player, current.version, action).receipt, undefined);
+    if (wave === undefined) {
+      const clear = game.apply(player, current.version, 'heart-door');
+      assert.equal(clear.profile.expedition.result, 'success');
+      assert.equal(clear.profile.materials, current.profile.materials + 2);
+      assert.equal(game.apply(player, current.version, 'heart-door').receipt.id, clear.receipt.id);
+      assert.deepEqual(game.read(player).profile, clear.profile);
+    }
+  }
+});
+
 test('all twenty field notes gate their choices, preserve the selected text and do not consume supplies', () => {
   const empty = { stage: 'complete' };
   const profile = { ...empty, life: { mastery: { gather: 1000, fish: 1000, craft: 1000 } } };
@@ -954,7 +1767,7 @@ test('all twenty field notes gate their choices, preserve the selected text and 
 });
 
 test('field notes, salves and equipment work from the card, including retries and expired controls', async t => {
-  const game = openGame(':memory:', () => basePriceTime);
+  const game = openGame(':memory:', () => basePriceTime, () => 0);
   t.after(() => game.close());
   completeTutorial(game);
   const read = () => game.read('42');
@@ -1197,6 +2010,263 @@ test('the private resident card separates rumor, statement, evidence and settlem
   const replayed = await press(ready, '歸還錢袋並交差 · +30 銀');
   assert.match(replayed.content, /這個動作已處理/);
   assert.equal(replayed.content.match(/收據 #\d+/)[0], card.content.match(/收據 #\d+/)[0]);
+});
+
+test('the purse black market discloses its terms, shares the daily report and settles once across restarts', async t => {
+  const directory = mkdtempSync(join(tmpdir(), 'duskbell-black-market-'));
+  const file = join(directory, 'test.sqlite');
+  const dayLength = 86_400_000;
+  let now = Date.parse('2026-12-28T04:59:59.999+08:00');
+  const reopen = () => openGame(file, () => now);
+  let game = reopen();
+  t.after(() => {
+    game.close();
+    rmSync(directory, { recursive: true });
+  });
+  const black = '42';
+  const legal = '43';
+  const offer = '查看黑市委託';
+  const confirmation = '確認交付拓片 · +52 銀';
+  const settle = 'case-black-market-confirm';
+  const read = player => game.read(player);
+  const act = (player, action, value = read(player).day) => game.apply(player, read(player).version, action, value);
+  const interact = (player, event = input) => respond({ ...event, user: { id: player } }, app, scope, game);
+  const control = (card, label) => card.components.flatMap(row => row.components).find(item => item.label === label);
+  const click = (card, label) => {
+    const item = control(card, label);
+    assert.ok(item, label);
+    return { ...button, customId: item.custom_id };
+  };
+  const press = (player, card, label) => interact(player, click(card, label));
+
+  completeTutorial(game, black);
+  completeTutorial(game, legal);
+  let card = await press(black, await interact(black), '居民與案件');
+  assert.equal(control(card, offer), undefined);
+  assert.equal(act(black, settle).receipt, undefined);
+  card = await press(black, card, '接下尋袋委託');
+  card = await press(black, card, '檢查櫃檯物證');
+  assert.equal(control(card, offer), undefined);
+  assert.match(act(black, settle).notice, /證詞與物證都齊/);
+  card = await press(black, card, '問船夫證詞');
+  assert.match(act(black, settle).notice, /交差額度已用完/);
+  const old = read(black);
+  assert.equal(old.profile.purseCase.blackMarket, undefined);
+  const blocked = await press(black, card, offer);
+  assert.match(blocked.content, /今日交差額度已用完/);
+  assert.equal(control(blocked, confirmation), undefined);
+  assert.deepEqual(read(black), old);
+  for (const action of ['case-accept', 'case-evidence', 'case-witness']) assert.ok(act(legal, action).receipt);
+
+  game.close();
+  now++;
+  game = reopen();
+  assert.deepEqual(read(black).profile, old.profile);
+  for (const player of [black, legal]) {
+    for (const action of ['honey-boat', 'honey-slip']) assert.ok(act(player, action).receipt);
+  }
+  assert.ok(act(legal, 'honey-report').receipt);
+  const legalToday = read(legal);
+  assert.match(act(legal, settle).notice, /交差額度已用完/);
+  assert.match(act(legal, 'case-report').notice, /交差額度已用完/);
+  assert.deepEqual(read(legal), legalToday);
+
+  card = await press(black, await interact(black), '繼續查案');
+  assert.ok(control(card, '歸還錢袋並交差 · +30 銀'));
+  const beforePreview = read(black);
+  card = await press(black, card, offer);
+  assert.match(card.content, /黑市實收 52 銀.*啵啵交差可領 30 銀/);
+  assert.match(card.content, /代價.*掮客便能仿用她的封記/);
+  assert.match(card.content, /原錢袋會還給啵啵.*共用每日 1 次交差額度/);
+  assert.deepEqual(read(black), beforePreview);
+  const expired = click(card, confirmation);
+  assert.equal(await interact(legal, expired), undefined);
+  assert.match(act(black, settle, '').notice, /核對今天的黑市條件/);
+  assert.ok(control(await press(black, card, '回到案件'), '歸還錢袋並交差 · +30 銀'));
+
+  now += dayLength;
+  const before = read(black);
+  assert.notEqual(before.day, beforePreview.day);
+  card = await interact(black, expired);
+  assert.match(card.content, /核對今天的黑市條件/);
+  assert.deepEqual(read(black), before);
+  const confirm = click(card, confirmation);
+  assert.notEqual(confirm.customId, expired.customId);
+  card = await interact(black, confirm);
+  const receipt = card.content.match(/收據 #\d+/)?.[0];
+  assert.ok(receipt);
+  assert.match(card.content, /啵啵核對封記後收回錢袋[\s\S]*青線封記拓片從啵啵的櫃檯交給了黑市掮客/);
+  assert.equal(control(card, offer), undefined);
+  const settled = read(black);
+  assert.equal(settled.profile.balance - before.profile.balance, 52);
+  assert.equal(settled.profile.experience - before.profile.experience, 12);
+  assert.equal(settled.profile.reportDay, before.day);
+  assert.deepEqual(settled.profile.purseCase, { ...before.profile.purseCase, closedDay: before.day,
+    blackMarket: { event: 'purse-seal-rubbing', item: '青線封記拓片', source: '啵啵的櫃檯', destination: '黑市掮客', day: before.day } });
+  assert.match(act(black, 'honey-report').notice, /交差額度已用完/);
+  assert.equal(act(black, 'case-report').receipt, undefined);
+  assert.deepEqual(read(black), settled);
+  const legalClosed = act(legal, 'case-report');
+  assert.equal(legalClosed.receipt.silver, 30);
+  assert.equal(legalClosed.profile.purseCase.blackMarket, undefined);
+
+  game.close();
+  now += dayLength;
+  game = reopen();
+  const replay = await interact(black, confirm);
+  assert.match(replay.content, /已處理/);
+  assert.equal(replay.content.match(/收據 #\d+/)?.[0], receipt);
+  assert.equal(read(black).version, settled.version);
+  assert.deepEqual(read(black).profile, settled.profile);
+  assert.equal(game.receipts(black).filter(item => item.silver === 52).length, 1);
+  assert.equal(act(black, settle).receipt, undefined);
+  assert.equal(act(black, 'case-report').receipt, undefined);
+  assert.ok(act(black, 'honey-report').receipt);
+  card = await press(legal, await interact(legal), '居民與案件');
+  assert.match(card.content, /已結案.*更正了十袋的傳聞/);
+  assert.equal(control(card, offer), undefined);
+  assert.equal(act(legal, settle).receipt, undefined);
+  assert.deepEqual(read(legal).profile, legalClosed.profile);
+});
+
+test('a legacy black-market case needs both linked proofs before issuing a replay-safe warrant', async t => {
+  const directory = mkdtempSync(join(tmpdir(), 'duskbell-seal-inquiry-'));
+  const file = join(directory, 'test.sqlite');
+  const dayLength = 86_400_000;
+  let now = Date.parse('2026-12-28T04:59:59.999+08:00');
+  const reopen = () => openGame(file, () => now);
+  let game = reopen();
+  t.after(() => {
+    game.close();
+    rmSync(directory, { recursive: true });
+  });
+  const black = '42';
+  const legal = '43';
+  const review = '查看封記盤查';
+  const rumor = '聽酒館傳聞 · 免費';
+  const testimony = '詢問油燈攤主 · 查證 1 次';
+  const evidence = '核對封存的收件單 · 查證 1 次';
+  const warrant = '請守衛核對證據';
+  const defense = '提交書面申辯';
+  const read = () => game.read(black);
+  const act = action => game.apply(black, read().version, action, read().day);
+  const interact = (event = input, player = black) => respond({ ...event, user: { id: player } }, app, scope, game);
+  const control = (card, label) => card.components.flatMap(row => row.components).find(item => item.label === label);
+  const click = (card, label) => {
+    const item = control(card, label);
+    assert.ok(item, label);
+    return { ...button, customId: item.custom_id };
+  };
+  const press = (card, label) => interact(click(card, label));
+  const open = async () => press(await press(await interact(), '居民與案件'), review);
+  const receipt = card => card.content.match(/收據 #\d+/)?.[0];
+
+  for (const player of [black, legal]) {
+    completeTutorial(game, player);
+    for (const action of ['case-accept', 'case-witness', 'case-evidence']) {
+      assert.ok(game.apply(player, game.read(player).version, action).receipt);
+    }
+  }
+  now += dayLength;
+  assert.ok(act('case-black-market-confirm').receipt);
+  assert.ok(game.apply(legal, game.read(legal).version, 'case-report').receipt);
+  const old = read();
+  assert.equal(old.profile.purseCase.sealInquiry, undefined);
+  assert.ok(old.profile.purseCase.witness && old.profile.purseCase.evidence);
+  game.close();
+  game = reopen();
+
+  const lawful = await interact(input, legal);
+  const legalCase = await interact(click(lawful, '居民與案件'), legal);
+  assert.equal(control(legalCase, review), undefined);
+  assert.equal(game.apply(legal, game.read(legal).version, 'case-inquiry-rumor').receipt, undefined);
+  let card = await open();
+  assert.deepEqual(read(), old);
+  assert.match(card.content, /拓片去向.*青線封記拓片.*黑市掮客/);
+  assert.equal(control(card, testimony), undefined);
+  assert.equal(control(card, evidence), undefined);
+  assert.equal(act('case-inquiry-testimony').receipt, undefined);
+  assert.equal(act('case-inquiry-check').receipt, undefined);
+  const rumorEvent = click(card, rumor);
+  assert.equal(await interact(rumorEvent, legal), undefined);
+  card = await interact(rumorEvent);
+  const rumorReceipt = receipt(card);
+  assert.ok(rumorReceipt);
+  assert.match(card.content, /傳聞｜酒館.*各有說法/);
+  const afterRumor = read();
+  assert.deepEqual(afterRumor.profile.investigations, old.profile.investigations);
+  assert.deepEqual(Object.keys(afterRumor.profile.purseCase.sealInquiry), ['rumor']);
+  assert.equal(control(card, warrant), undefined);
+  assert.match(act('case-inquiry-check').notice, /證詞與物證都要核對/);
+
+  assert.ok(act('honey-boat').receipt);
+  const testimonyEvent = click(await open(), testimony);
+  card = await interact(testimonyEvent);
+  const testimonyReceipt = receipt(card);
+  assert.ok(testimonyReceipt);
+  assert.match(card.content, /證詞｜油燈攤主[\s\S]*物證.*待查證/);
+  assert.equal(control(card, warrant), undefined);
+  assert.equal(control(card, evidence), undefined);
+  assert.match(act('case-inquiry-evidence').notice, /查證額度已用完/);
+  assert.match(act('case-inquiry-check').notice, /證詞與物證都要核對/);
+  const pendingProof = read();
+
+  game.close();
+  now++;
+  game = reopen();
+  assert.notEqual(read().day, pendingProof.day);
+  assert.deepEqual(read().profile, pendingProof.profile);
+  assert.equal(receipt(await interact(rumorEvent)), rumorReceipt);
+  card = await interact(testimonyEvent);
+  assert.equal(receipt(card), testimonyReceipt);
+  assert.match(card.content, /今日深入查證剩 2\/2 次/);
+  assert.equal(read().version, pendingProof.version);
+  card = await press(card, evidence);
+  assert.match(card.content, /物證｜掮客的收件單/);
+  assert.equal(control(card, defense), undefined);
+  assert.match(act('case-inquiry-defense').notice, /先交由守衛盤查/);
+
+  const found = read();
+  const { sealInquiry, ...caseBeforeInquiry } = found.profile.purseCase;
+  assert.deepEqual(caseBeforeInquiry, old.profile.purseCase);
+  assert.equal(sealInquiry.rumor.source, '酒館');
+  assert.equal(sealInquiry.testimony.source, '油燈攤主');
+  assert.equal(sealInquiry.evidence.source, '掮客的收件單');
+  const unrelated = { ...found.profile, purseCase: { ...found.profile.purseCase,
+    sealInquiry: { ...sealInquiry, evidence: { ...sealInquiry.evidence, transferDay: '2026-12-20' } } } };
+  assert.equal(control(renderCard(black, { ...found, profile: unrelated }, 'seal-inquiry'), warrant), undefined);
+  assert.match(advanceCase(unrelated, 'case-inquiry-check', found.day).notice, /同一筆交割/);
+
+  const warrantEvent = click(card, warrant);
+  card = await interact(warrantEvent);
+  const warrantReceipt = receipt(card);
+  assert.ok(warrantReceipt);
+  assert.match(card.content, /通緝 · 待申辯.*申辯前不扣款/);
+  const wanted = read();
+  assert.equal(wanted.profile.purseCase.sealInquiry.warrant.day, found.day);
+  assert.equal(wanted.profile.balance, old.profile.balance);
+  assert.equal(wanted.profile.experience, old.profile.experience);
+  assert.equal(wanted.profile.reportDay, old.profile.reportDay);
+  assert.equal(act('case-inquiry-check').receipt, undefined);
+
+  game.close();
+  now += dayLength;
+  game = reopen();
+  card = await interact(warrantEvent);
+  assert.match(card.content, /已處理/);
+  assert.equal(receipt(card), warrantReceipt);
+  assert.deepEqual(read().profile, wanted.profile);
+  const defenseEvent = click(card, defense);
+  card = await interact(defenseEvent);
+  const filed = read();
+  assert.match(card.content, /申辯已入卷.*等候裁決/);
+  assert.match(filed.profile.purseCase.sealInquiry.defense.statement, /原錢袋已還給啵啵/);
+  assert.equal(filed.profile.balance, old.profile.balance);
+  assert.equal(receipt(await interact(defenseEvent)), receipt(card));
+  assert.equal(read().version, filed.version);
+  assert.equal(game.receipts(black).filter(item => item.silver === 52).length, 1);
+  assert.ok(act('honey-slip').receipt);
+  assert.ok(act('honey-report').receipt);
 });
 
 test('the private red-heart journal links exploration, ordered reading and free re-reading', async t => {
@@ -1488,10 +2558,27 @@ test('four courts keep separate books and unlock the finale before the 32nd memo
       assert.ok(run.receipt);
       rooms.add(run.profile.expedition.act);
       if (run.profile.trips.count === 2) now += 86400000;
-      const route = progress().research % 2 === 0
-        ? ['fight', 'attack', 'defend', 'attack', 'attack', 'defend', 'attack']
-        : ['investigate', 'observe', 'door'];
-      for (const step of route) assert.ok(apply(`heart-${step}`).receipt);
+      if (key === 'club' && progress().research === 3) {
+        const flooded = await press(await interact(input), '和平調查');
+        const gauge = await press(flooded, '查閱通行線索');
+        assert.match(gauge.content, /潮尺降到那裡，石橋就露出來了/);
+        const passed = await press(gauge, '等水退到最下面的魚刺');
+        assert.match(passed.content, /水退到最後一根魚刺，露出整座石橋/);
+      } else if (key === 'spade' && progress().research === 5) {
+        const checkIn = await press(await interact(input), '和平調查');
+        const seats = await press(checkIn, '出示邀請函，核對座位名冊');
+        assert.match(seats.content, /騎士驗過邀請函，把座位名冊翻到末頁/);
+        const passed = await press(seats, '搬回王座後的椅子');
+        assert.match(passed.content, /騎士就在座位名冊上勾了一筆，側身讓路/);
+      } else {
+        const route = progress().research % 2 === 0
+          ? ['fight', 'attack', 'defend', 'attack', 'attack', 'defend', 'attack']
+          : ['investigate', 'observe', 'door'];
+        for (const step of route) {
+          const mirrorSide = step === 'attack' ? combatTurn(read().profile.expedition).mirrorSide : undefined;
+          assert.ok(apply(`heart-${mirrorSide ? `mirror-${mirrorSide}` : step}`).receipt);
+        }
+      }
       assert.equal(read().profile.expedition.result, 'success');
       if (progress().research === 30) {
         const discovery = await interact(input);

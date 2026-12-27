@@ -1,13 +1,13 @@
-import { levelAt } from './character.js';
 import { courts, courtProgress, hasFourCrowns } from './courts.js';
-import { redHeartActs } from './red-heart-story.js';
+import { nextRedHeartAct, redHeartActs } from './red-heart-story.js';
+import { mirrorAccess } from './mirror-duel.js';
 
 export const visitPage = key => key === 'heart' ? 'red-heart' : `visit-${key}`;
 
 export function itinerary(profile, current) {
   const routes = Object.entries(courts).map(([key, { suit }]) => {
     const { research, readActs = 0 } = courtProgress(profile, key);
-    return { key, suit, research, readActs, visits: profile.relics?.[key]?.visits ?? research,
+    return { key, suit, research, readActs,
       crowned: profile.catalog.includes(`${suit}王冠`),
       missing: 19 - Object.keys(profile.relics?.[key]?.counts ?? {}).filter(id => id !== '20').length };
   });
@@ -16,8 +16,10 @@ export function itinerary(profile, current) {
   const preview = (dest, note) => {
     if (dest === here) return null;
     const lines = [`**手帳**　${note}`];
-    if (!four && levelAt(profile.experience) >= 80 && (here.visits >= 19) !== (dest.visits >= 19)) {
-      lines.push(`鏡戰深度看成功趟數。${here.suit} ${here.visits} 趟，${dest.suit} ${dest.visits} 趟。改道後${dest.visits >= 19 ? '已達' : '未達'}當地 19 趟門檻。`);
+    const staying = mirrorAccess(profile, here.key, nextRedHeartAct(here.research));
+    const detour = mirrorAccess(profile, dest.key, nextRedHeartAct(dest.research));
+    if (staying.qualified !== detour.qualified) {
+      lines.push(`鏡戰資格　${here.suit}實訪 ${staying.visits} 趟，${dest.suit}實訪 ${detour.visits} 趟。改道後${detour.qualified ? '遇首領可選鏡戰' : '尚未達到鏡戰條件'}。`);
     }
     return { lines, action: visitPage(dest.key), label: `看看${dest.suit}王陵` };
   };

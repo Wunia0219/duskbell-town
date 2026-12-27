@@ -60,6 +60,14 @@ export function collectionSize(profile) {
   return Object.keys(courts).reduce((sum, key) => sum + Object.keys(ledger(profile, key).counts).length, 0);
 }
 
+export function courtVisits(profile, key) {
+  return profile.relics?.[key]?.visits ?? courtProgress(profile, key).research ?? 0;
+}
+
+export function successfulExpeditions(profile) {
+  return profile.successfulTrips ?? Object.keys(courts).reduce((sum, key) => sum + courtVisits(profile, key), 0);
+}
+
 function target(book) {
   return book.target ?? ids.findLast(id => id !== crown && !book.counts[id]);
 }
@@ -168,7 +176,8 @@ export function collect(profile, key, day, drops) {
   const resumed = target(book);
   if (book.wishes[resumed]?.paused) book.wishes[resumed] = { ...clock(book.wishes[resumed], day), since: day };
   const next = saveProgress(profile, key, { research });
-  return { profile: { ...next, relics: { ...profile.relics, [key]: book },
+  return { profile: { ...next, successfulTrips: successfulExpeditions(profile) + 1,
+    relics: { ...profile.relics, [key]: book },
     ...(newCrown && { catalog: [...profile.catalog, name(key, crown)] }),
     ...(helped && { catchUpDay: day }) }, research, rewards, newCrown };
 }

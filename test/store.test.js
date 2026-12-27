@@ -6,11 +6,15 @@ import { test } from 'node:test';
 import { pathToFileURL } from 'node:url';
 import assert from 'node:assert/strict';
 import { advance, cottagePrice, gameDay, tripsUsed, residence } from '../src/first-night.js';
+import { courtProgress } from '../src/courts.js';
 import { lifeState } from '../src/life.js';
 import { marketQuote, tariffFor } from '../src/market.js';
+import { combatTurn } from '../src/red-heart.js';
+import { character, outfittingStatus, xpForLevel } from '../src/character.js';
 import { redHeartActs, redHeartCrown } from '../src/red-heart-story.js';
 import { advanceCase, investigationsUsed } from '../src/residents.js';
 import { openGame } from '../src/store.js';
+import { renderCard } from '../src/town-card.js';
 
 const player = '42';
 
@@ -244,11 +248,11 @@ test('peaceful red-heart runs share the tutorial quota and only register the fir
   assert.match(game.apply(player, state.version, 'heart-enter').notice, /趟次已用完/);
 });
 
-test('red-heart combat resumes after restart at 05:00 and bread and victory are recorded once', t => {
+test('a legacy red-heart fight resumes at 05:00 and records bread and victory once', t => {
   const dir = mkdtempSync(join(tmpdir(), 'duskbell-combat-'));
   const filename = join(dir, 'test.sqlite');
   let now = Date.parse('2026-12-26T20:59:59.999Z');
-  let game = openGame(filename, () => now);
+  let game = openGame(filename, () => now, () => 0);
   t.after(() => {
     game.close();
     rmSync(dir, { recursive: true });
@@ -263,10 +267,17 @@ test('red-heart combat resumes after restart at 05:00 and bread and victory are 
   assert.equal(state.profile.expedition.round, 2);
   game.close();
 
+  const legacy = structuredClone(state.profile);
+  delete legacy.expedition.battle;
+  delete legacy.expedition.court;
+  const db = new DatabaseSync(filename);
+  db.prepare('UPDATE saves SET profile = ? WHERE player = ?').run(JSON.stringify(legacy), player);
+  db.close();
+
   now += 1;
-  game = openGame(filename, () => now);
+  game = openGame(filename, () => now, () => 0.99);
   const resumed = game.read(player);
-  assert.deepEqual(resumed.profile.expedition, state.profile.expedition);
+  assert.deepEqual(resumed.profile.expedition, legacy.expedition);
   assert.equal(resumed.profile.expedition.day, '2026-12-26');
   assert.equal(resumed.day, '2026-12-27');
   assert.equal(tripsUsed(resumed.profile, resumed.day), 0);
@@ -286,6 +297,8 @@ test('red-heart combat resumes after restart at 05:00 and bread and victory are 
   }
   assert.equal(state.profile.expedition.result, 'success');
   assert.equal(state.profile.expedition.enemyHealth, 0);
+  assert.equal(state.profile.expedition.battle, undefined);
+  assert.deepEqual(state.profile.expedition.drops, legacy.expedition.drops);
   assert.equal(state.profile.materials, 4);
   assert.equal(state.profile.research, 2);
   assert.equal(state.profile.balance, 168);
@@ -294,29 +307,398 @@ test('red-heart combat resumes after restart at 05:00 and bread and victory are 
   assert.equal(tripsUsed(game.apply(player, state.version, 'heart-enter').profile, state.day), 1);
 });
 
-test('red-heart defeat and retreat keep the paid trip without granting rewards', t => {
+test('red-heart defeat and retreat after the first wave keep the paid trip without granting rewards', t => {
   let now = Date.parse('2026-12-26T20:59:59.999Z');
-  const game = openGame(':memory:', () => now);
+  const game = openGame(':memory:', () => now, () => 0.90);
   t.after(() => game.close());
-  let state = finishTutorial(game);
-  state = game.apply(player, state.version, 'heart-enter');
-  state = game.apply(player, state.version, 'heart-fight');
-  for (let turn = 0; turn < 5; turn += 1) state = game.apply(player, state.version, 'heart-attack');
+  const before = finishTutorial(game);
+  const act = action => game.apply(player, game.read(player).version, action);
+  const reachSecondWave = () => {
+    for (const action of ['enter', 'fight', 'attack', 'defend', 'attack']) act(`heart-${action}`);
+    const { profile } = game.read(player);
+    assert.equal(profile.expedition.battle.wave, 1);
+    assert.equal(profile.expedition.phase, 'fight');
+    assert.equal(profile.materials, before.profile.materials);
+    assert.equal(profile.research, before.profile.research);
+    assert.equal(profile.relics, before.profile.relics);
+  };
+  reachSecondWave();
+  let state;
+  for (let turn = 0; turn < 5; turn += 1) state = act('heart-attack');
   assert.equal(state.profile.expedition.result, 'defeat');
   assert.equal(state.profile.expedition.health, 0);
-  assert.equal(state.profile.balance, 168);
+  assert.equal(state.profile.balance, 128);
+  assert.equal(state.receipt.silver, -40);
+  assert.deepEqual(state.profile.expedition.recovery, { rescueWaived: true, rescue: 0, medical: 40 });
+  assert.equal(state.profile.battleRecord.deaths, 1);
   assert.equal(tripsUsed(state.profile, state.day), 2);
 
   now += 1;
-  state = game.apply(player, state.version, 'heart-enter');
-  state = game.apply(player, state.version, 'heart-investigate');
-  state = game.apply(player, state.version, 'heart-retreat');
+  reachSecondWave();
+  state = act('heart-retreat');
   assert.equal(state.profile.expedition.result, 'retreat');
-  assert.equal(state.profile.balance, 162);
+  assert.equal(state.profile.balance, 122);
+  assert.equal(state.receipt.silver, 0);
+  assert.equal(state.profile.battleRecord.deaths, 1);
   assert.equal(tripsUsed(state.profile, state.day), 1);
   assert.equal(state.profile.materials, 2);
   assert.equal(state.profile.research, 1);
   assert.deepEqual(state.profile.catalog, ['銀兔齒輪']);
+  assert.equal(state.profile.encounters, before.profile.encounters);
+});
+
+test('old fights preserve earned items and debit recovery at most once, up to cash or 60 silver', t => {
+  const dir = mkdtempSync(join(tmpdir(), 'duskbell-recovery-'));
+  const file = join(dir, 'test.sqlite');
+  let now = Date.parse('2026-12-27T04:59:59.999+08:00');
+  let game = openGame(file, () => now, () => 0);
+  t.after(() => {
+    game.close();
+    rmSync(dir, { recursive: true });
+  });
+  const balances = [140, 37, 5, 0];
+  const players = balances.map(cash => `cash-${cash}`);
+  const act = (id, action) => game.apply(id, game.read(id).version, `heart-${action}`);
+  for (const id of players) {
+    finishTutorial(game, id);
+    for (const action of ['enter', 'investigate', 'observe', 'door']) assert.ok(act(id, action).receipt);
+  }
+  now++;
+  const oldFights = {};
+  for (const [i, id] of players.entries()) {
+    for (const action of ['enter', 'fight', 'attack', 'attack', 'attack', 'attack']) assert.ok(act(id, action).receipt);
+    const state = game.read(id);
+    const legacy = { ...state.profile, balance: balances[i] };
+    delete legacy.battleRecord;
+    delete legacy.expedition.battle;
+    oldFights[id] = { version: state.version, profile: legacy };
+  }
+  game.close();
+  const database = new DatabaseSync(file);
+  const replaceProfile = database.prepare('UPDATE saves SET profile = ? WHERE player = ?');
+  for (const id of players) replaceProfile.run(JSON.stringify(oldFights[id].profile), id);
+  database.close();
+  game = openGame(file, () => now, () => assert.fail('legacy turns must continue without redrawing'));
+
+  const defeats = {};
+  for (const [i, id] of players.entries()) {
+    const pre = game.read(id);
+    const cash = balances[i];
+    const rescue = Math.min(cash, 20);
+    const medical = Math.min(cash - rescue, 40);
+    const paid = rescue + medical;
+    assert.deepEqual(pre.profile.expedition, oldFights[id].profile.expedition);
+    assert.deepEqual(pre.profile.battleRecord, { departures: 2, deaths: 0, bossWins: {} });
+    const defeated = act(id, 'attack');
+    defeats[id] = defeated;
+    assert.equal(defeated.profile.expedition.result, 'defeat');
+    assert.deepEqual(defeated.profile.expedition.recovery, { rescueWaived: false, rescue, medical });
+    assert.equal(defeated.receipt.silver, paid ? -paid : 0);
+    assert.equal(defeated.profile.balance, cash - paid);
+    assert.equal(defeated.profile.battleRecord.deaths, 1);
+    for (const key of ['bread', 'torch', 'tools', 'materials', 'research', 'catalog', 'relics', 'encounters', 'experience']) {
+      assert.deepEqual(defeated.profile[key], pre.profile[key], key);
+    }
+    assert.deepEqual(game.apply(id, pre.version, 'heart-attack').receipt, defeated.receipt);
+    assert.deepEqual(game.read(id).profile, defeated.profile);
+  }
+
+  game.close();
+  now += 86_400_000;
+  game = openGame(file, () => now);
+  for (const id of players) {
+    const replay = game.apply(id, oldFights[id].version, 'heart-attack');
+    assert.deepEqual(replay.receipt, defeats[id].receipt);
+    assert.notEqual(replay.day, replay.receipt.day);
+    assert.deepEqual(game.read(id).profile, defeats[id].profile);
+  }
+  const free = game.apply('cash-0', game.read('cash-0').version, 'life-fish');
+  assert.ok(free.receipt);
+  assert.equal(free.profile.balance, 0);
+});
+
+test('red-heart interrupts only during charge, once per wave, then exposes the gears', t => {
+  const game = openGame(':memory:', () => Date.parse('2026-12-27T12:00:00+08:00'), () => 0.5);
+  t.after(() => game.close());
+  finishTutorial(game);
+  const read = () => game.read(player);
+  const act = action => game.apply(player, read().version, `heart-${action}`);
+  act('enter');
+  assert.equal(act('interrupt').receipt, undefined);
+  const started = act('fight');
+  const interrupted = act('interrupt');
+  const { expedition } = interrupted.profile;
+  assert.equal(expedition.health, started.profile.expedition.health);
+  assert.equal(expedition.enemyHealth, started.profile.expedition.enemyHealth);
+  assert.equal(expedition.round, 1);
+  assert.match(interrupted.receipt.label, /打斷巡廊銀兔的重擊/);
+  assert.equal(game.apply(player, started.version, 'heart-interrupt').receipt.id, interrupted.receipt.id);
+  assert.equal(act('interrupt').version, interrupted.version);
+
+  const opening = act('attack');
+  assert.equal(opening.profile.expedition.health, expedition.health);
+  assert.equal(opening.profile.expedition.enemyHealth, expedition.enemyHealth - 5);
+  assert.equal(act('interrupt').version, opening.version);
+  const nextWave = act('attack');
+  assert.equal(nextWave.profile.expedition.battle.wave, 1);
+  const nextInterrupt = act('interrupt');
+  assert.match(nextInterrupt.receipt.label, /打斷工坊重衛的重擊/);
+  assert.equal(nextInterrupt.profile.expedition.round, 1);
+});
+
+for (const [court, eliteSilver] of [['heart', 2], ['club', 4], ['spade', 7], ['diamond', 10]]) {
+  test(`${court} draws the V3 types at their exact thresholds and both routes give one normal clear`, t => {
+    let roll;
+    const game = openGame(':memory:', () => Date.parse('2026-12-27T12:00:00+08:00'), () => roll);
+    t.after(() => game.close());
+    const draws = [
+      [0, '單波', 1], [0.31999, '單波', 1], [0.32, '普通', 2], [0.63999, '普通', 2],
+      [0.64, '精英', 2], [0.79999, '精英', 2], [0.80, '首領', 3], [0.99999, '首領', 3]
+    ];
+    for (const [sample, label, waves] of draws) {
+      roll = sample;
+      let cleared;
+      for (const route of ['fight', 'investigate']) {
+        const id = `${sample}-${route}`;
+        const before = finishTutorial(game, id);
+        const act = action => game.apply(id, game.read(id).version, `heart-${action}`);
+        const entered = act(court === 'heart' ? 'enter' : `enter-${court}`);
+        const { battle, drops } = entered.profile.expedition;
+        assert.equal(battle.label, label);
+        assert.equal(battle.waves.length, waves);
+        assert.equal(battle.wave, 0);
+        let state = act(route);
+        if (route === 'investigate') {
+          assert.equal(act('interrupt').version, state.version);
+          assert.equal(act('break-formation').version, state.version);
+          assert.equal(act('tether').version, state.version);
+          assert.equal(act('mirror-left').version, state.version);
+          act('observe');
+          state = act('door');
+          assert.equal(state.profile.expedition.battle.wave, 0);
+          assert.deepEqual(state.profile.relics, cleared.profile.relics);
+          assert.equal(state.profile.bread, before.profile.bread);
+        } else {
+          for (let i = 0; i < 25 && state.profile.expedition.phase === 'fight'; i++) {
+            const { bread, expedition } = state.profile;
+            const { canBreakFormation, canTether, tethered, mirrorSide } = combatTurn(expedition);
+            let prepare = expedition.health <= 7 && bread ? 'bread' : 'attack';
+            if (canBreakFormation) prepare = 'break-formation';
+            if (canTether) prepare = 'tether';
+            if (mirrorSide && prepare === 'attack') prepare = `mirror-${mirrorSide}`;
+            const action = [prepare, tethered ? 'attack' : 'defend', 'attack'][expedition.round % 3];
+            state = act(action);
+            assert.ok(state.receipt, action);
+          }
+          assert.equal(state.profile.expedition.battle.wave, waves - 1);
+          cleared = state;
+        }
+        assert.equal(state.profile.expedition.result, 'success');
+        assert.deepEqual(state.profile.expedition.drops, drops);
+        assert.equal(state.profile.materials, before.profile.materials + 2);
+        assert.equal(courtProgress(state.profile, court).research, courtProgress(before.profile, court).research + 1);
+        const silver = label === '精英' ? eliteSilver : 0;
+        assert.equal(state.receipt.silver, silver);
+        assert.equal(state.profile.balance, entered.profile.balance + silver);
+        assert.equal(state.profile.weeklyElite?.count, silver ? 1 : undefined);
+        assert.deepEqual(state.profile.trips, entered.profile.trips);
+      }
+    }
+  });
+}
+
+test('the four courts share two elite payouts per traveler and reopen the quota on Monday at 05:00', t => {
+  const dir = mkdtempSync(join(tmpdir(), 'duskbell-elite-'));
+  const filename = join(dir, 'test.sqlite');
+  let now = Date.parse('2026-12-25T12:00:00+08:00');
+  let game = openGame(filename, () => now, () => 0.7);
+  t.after(() => {
+    game.close();
+    rmSync(dir, { recursive: true });
+  });
+  const other = '84';
+  finishTutorial(game);
+  finishTutorial(game, other);
+  const read = (id = player) => game.read(id);
+  const act = (action, id = player) => game.apply(id, read(id).version, `heart-${action}`, read(id).day);
+  const investigate = (entry, id = player) => {
+    assert.ok(act(entry, id).receipt);
+    assert.ok(act('investigate', id).receipt);
+    return act('observe', id);
+  };
+
+  assert.match(renderCard(player, read(), 'red-heart').content, /每週精英獎.*剩 2\/2 次.*紅心每次 \+2 銀/);
+  const firstEntry = act('enter');
+  assert.match(renderCard(player, firstEntry).content, /戰勝或和平破解皆可領 \+2 銀/);
+  act('investigate');
+  const firstClue = act('observe');
+  assert.equal(act('wrong').receipt, undefined);
+  assert.equal(read().profile.weeklyElite, undefined);
+  const first = act('door');
+  assert.equal(first.receipt.silver, 2);
+  assert.equal(first.profile.balance, firstEntry.profile.balance + 2);
+  assert.deepEqual(first.profile.weeklyElite, { week: '2026-12-21', count: 1 });
+
+  now += 86_400_000;
+  const secondEntry = act('enter-club');
+  let second = act('fight');
+  for (let i = 0; i < 18 && second.profile.expedition.phase === 'fight'; i++) {
+    const { round } = second.profile.expedition;
+    second = act(round % 3 === 1 ? 'defend' : 'attack');
+    if (second.profile.expedition.phase === 'fight') {
+      assert.equal(second.receipt.silver, 0);
+      assert.deepEqual(second.profile.weeklyElite, first.profile.weeklyElite);
+    }
+  }
+  assert.equal(second.profile.expedition.result, 'success');
+  assert.equal(second.receipt.silver, 4);
+  assert.equal(second.profile.balance, secondEntry.profile.balance + 4);
+  assert.deepEqual(second.profile.weeklyElite, { week: '2026-12-21', count: 2 });
+
+  const thirdClue = investigate('enter-spade');
+  const third = act('door');
+  assert.equal(third.receipt.silver, 0);
+  assert.equal(third.profile.balance, thirdClue.profile.balance);
+  assert.equal(third.profile.materials, thirdClue.profile.materials + 2);
+  assert.equal(courtProgress(third.profile, 'spade').research, 1);
+  assert.match(renderCard(player, third).content, /本週精英獎已領滿/);
+
+  act('enter-diamond', other);
+  const retreated = act('retreat', other);
+  assert.equal(retreated.receipt.silver, 0);
+  assert.equal(retreated.profile.weeklyElite, undefined);
+  investigate('enter-spade', other);
+  const otherPaid = act('door', other);
+  assert.equal(otherPaid.receipt.silver, 7);
+  assert.deepEqual(otherPaid.profile.weeklyElite, { week: '2026-12-21', count: 1 });
+  assert.deepEqual(read().profile.weeklyElite, second.profile.weeklyElite);
+
+  now = Date.parse('2026-12-28T04:59:59.999+08:00');
+  assert.equal(read().day, '2026-12-27');
+  assert.match(renderCard(player, read(), 'visit-diamond').content, /每週精英獎.*剩 0\/2 次/);
+  const pending = investigate('enter-diamond');
+  game.close();
+  now++;
+  game = openGame(filename, () => now, () => assert.fail('the resumed encounter must not draw again'));
+  const monday = read();
+  assert.equal(monday.day, '2026-12-28');
+  assert.deepEqual(monday.profile, pending.profile);
+  assert.deepEqual(game.apply(player, firstClue.version, 'heart-door').receipt, first.receipt);
+  assert.deepEqual(game.apply(player, second.version - 1, 'heart-attack').receipt, second.receipt);
+  assert.deepEqual(read(), monday);
+
+  const newWeek = act('door');
+  assert.equal(newWeek.receipt.silver, 10);
+  assert.equal(newWeek.profile.balance, pending.profile.balance + 10);
+  assert.deepEqual(newWeek.profile.weeklyElite, { week: '2026-12-28', count: 1 });
+  assert.deepEqual(newWeek.profile.trips, pending.profile.trips);
+  assert.match(renderCard(player, newWeek).content, /每週精英獎 \+10 銀（本週剩 1 次）/);
+  assert.deepEqual(game.apply(player, pending.version, 'heart-door').receipt, newWeek.receipt);
+  assert.equal(read().version, newWeek.version);
+  assert.deepEqual(read().profile, newWeek.profile);
+  assert.deepEqual(read(other).profile, otherPaid.profile);
+});
+
+test('outfitting restores legacy successes and grants just one missing slot per clear through trip 126', t => {
+  const dir = mkdtempSync(join(tmpdir(), 'duskbell-outfitting-'));
+  const file = join(dir, 'test.sqlite');
+  let now = Date.parse('2026-12-27T12:00:00+08:00');
+  let game = openGame(file, () => now, () => 0);
+  t.after(() => {
+    game.close();
+    rmSync(dir, { recursive: true });
+  });
+  const latePlayer = '84';
+  const original = finishTutorial(game);
+  const late = finishTutorial(game, latePlayer);
+  game.close();
+
+  const db = new DatabaseSync(file);
+  const legacyReceipt = db.prepare(`
+    INSERT INTO receipts (player, version, action, choice, day, label, silver, balance)
+    VALUES (?, ?, ?, '', ?, ?, 0, ?)
+  `);
+  let version = original.version;
+  for (let i = 0; i < 74; i++) {
+    const fight = i % 2 === 0;
+    legacyReceipt.run(player, version++, fight ? 'heart-attack' : 'heart-door', original.day,
+      fight ? '擊倒發條守衛　普通材料 2 份' : '趁守衛停擺，從維修門通過　普通材料 2 份', original.profile.balance);
+  }
+  const update = db.prepare('UPDATE saves SET profile = ?, version = ? WHERE player = ?');
+  update.run(JSON.stringify({ ...original.profile, experience: xpForLevel(80), research: 31, gear: { heart: 'travel' },
+    expedition: { phase: 'ended', result: 'success', court: 'heart', act: 8, day: original.day, observed: true }
+  }), version, player);
+  update.run(JSON.stringify({ ...late.profile, experience: xpForLevel(80), research: 31,
+    relics: { heart: { visits: 125 } }
+  }), late.version, latePlayer);
+  db.close();
+
+  game = openGame(file, () => now, () => 0);
+  const read = (id = player) => game.read(id);
+  const act = (action, id = player) => game.apply(id, read(id).version, action, read(id).day);
+  const peace = (id = player) => {
+    for (const step of ['heart-enter', 'heart-investigate', 'heart-observe']) assert.ok(act(step, id).receipt);
+    return act('heart-door', id);
+  };
+  const grant = () => read().profile.outfitting.granted;
+  const controls = () => renderCard(player, read(), 'character').components.flatMap(row => row.components);
+
+  assert.equal(read().profile.successfulTrips, 75);
+  assert.equal(act('build-accept-outfitting').receipt, undefined);
+  assert.ok(!controls().some(button => button.label === '接下整備委託'));
+  const unlocked = peace();
+  assert.equal(unlocked.profile.successfulTrips, 76);
+  assert.equal(unlocked.profile.outfitting, undefined);
+  assert.ok(controls().some(button => button.label === '接下整備委託'));
+  const accepted = act('build-accept-outfitting');
+  assert.equal(accepted.receipt.silver, 0);
+  assert.deepEqual(grant(), []);
+
+  now += 86_400_000;
+  for (const step of ['enter', 'fight', 'attack', 'defend', 'attack', 'attack', 'defend']) assert.ok(act(`heart-${step}`).receipt);
+  const beforeVictory = read();
+  const won = act('heart-attack');
+  assert.equal(won.profile.successfulTrips, 77);
+  assert.equal(won.receipt.silver, 0);
+  assert.match(won.receipt.label, /整備委託補給普通防具裝備/);
+  assert.deepEqual(grant(), ['spade']);
+  assert.deepEqual(won.profile.gear, { heart: 'travel' });
+  assert.equal(courtProgress(won.profile, 'spade').research, 0);
+  game.close();
+  game = openGame(file, () => now, () => 0);
+  assert.deepEqual(game.apply(player, beforeVictory.version, 'heart-attack').receipt, won.receipt);
+  assert.equal(read().version, won.version);
+  assert.deepEqual(grant(), ['spade']);
+  assert.equal(act('build-accept-outfitting').receipt, undefined);
+
+  const equipped = act('build-toggle-spade');
+  assert.match(character(equipped.profile).gear.find(slot => slot.key === 'spade').detail, /普通黑羽護胸/);
+  assert.ok(act('build-toggle-spade').receipt);
+  assert.equal(act('build-toggle-spade').profile.gear.spade, null);
+  act('heart-enter');
+  act('heart-retreat');
+  assert.equal(read().profile.successfulTrips, 77);
+  assert.deepEqual(grant(), ['spade']);
+
+  now += 86_400_000;
+  assert.match(peace().receipt.label, /整備委託補給普通飾品一裝備/);
+  assert.match(peace().receipt.label, /整備委託補給普通飾品二裝備/);
+  assert.equal(outfittingStatus(read().profile).status, 'complete');
+  now += 86_400_000;
+  assert.doesNotMatch(peace().receipt.label, /整備委託/);
+  assert.deepEqual(grant(), ['spade', 'club', 'diamond']);
+
+  assert.equal(read(latePlayer).profile.successfulTrips, 125);
+  assert.ok(act('build-accept-outfitting', latePlayer).receipt);
+  const finalTrip = peace(latePlayer);
+  assert.equal(finalTrip.profile.successfulTrips, 126);
+  assert.deepEqual(finalTrip.profile.outfitting.granted, ['spade']);
+  assert.match(finalTrip.receipt.label, /整備委託補給普通防具裝備/);
+  assert.equal(outfittingStatus(finalTrip.profile).status, 'expired');
+  const afterDeadline = peace(latePlayer);
+  assert.equal(afterDeadline.profile.successfulTrips, 127);
+  assert.deepEqual(afterDeadline.profile.outfitting.granted, ['spade']);
+  assert.doesNotMatch(afterDeadline.receipt.label, /整備委託/);
 });
 
 test('all three life jobs share a quota, and only successful jobs consume it', t => {

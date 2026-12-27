@@ -7,18 +7,23 @@ import { isMarketSale } from './market.js';
 import { exchangeScene } from './exchange.js';
 import { newsScene } from './gazette.js';
 import { travelBook } from './travel-book.js';
-import { breadHealing, guardHealth, guardTurn, maxHealth, salveHealing } from './red-heart.js';
+import { breadHealing, combatTurn, maxHealth, salveHealing } from './red-heart.js';
+import { availableProfessionResponse } from './professions.js';
+import { hasCourtBattles, isBossEncounter, isEliteEncounter, weeklyEliteLimit, weeklyEliteReward } from './court-battles.js';
+import { battleRecord, bossAttackMultiplier, canUseBossSupport, recoveryFees, supportDeaths } from './battle-recovery.js';
+import { canStartMirror, mirrorAccess, mirrorHealthBonus, mirrorLevel, mirrorVictoryTitle, mirrorVisitGoal } from './mirror-duel.js';
 import { crownClueResearch, crownResearch, nextRedHeartAct, redHeartActs,
   redHeartResearchCap } from './red-heart-story.js';
 import { canDine, courts, courtProgress, hasFourCrowns, hasStorybook, roomFor } from './courts.js';
 import { alternateEndings, branches } from './alternate-endings.js';
 import { discoveries } from './investigation.js';
-import { residentScene } from './residents.js';
+import { confirmBlackMarket, residentScene, sealInquiryScene } from './residents.js';
 import { companions } from './companion-stories.js';
 import { availableSkills, companionScene, isPetTalk } from './companions.js';
 import { program, theaterScene } from './theater.js';
 import { earnedToday, dailyExperienceLimit } from './progression.js';
-import { characterScene, expeditionBonuses, levelAt } from './character.js';
+import { attributeScene, characterScene, expeditionBonuses, levelAt, professionScene } from './character.js';
+import { activeProfession } from './professions.js';
 import { fieldScene, unlockedNotes } from './field-notes.js';
 import { album, crownTrips, wishLine } from './relics.js';
 import { itinerary, visitPage } from './itinerary.js';
@@ -52,10 +57,17 @@ function expeditionScene(profile, day, page, tariff) {
     const key = page === 'red-heart' ? 'heart' : page.match(/^(?:visit|quiet)-(heart|club|spade|diamond)$/)?.[1];
     if (!key) return null;
     const court = courts[key];
-    const room = roomFor({ court: key, act: nextRedHeartAct(courtProgress(profile, key).research) });
+    const act = nextRedHeartAct(courtProgress(profile, key).research);
+    const room = roomFor({ court: key, act });
     const lines = [`### ${key === 'heart' ? '再探' : '探索'}${court.suit}王陵 · ${room.room}`,
       `可迎戰${court.guard}，或找出通行線索。成功探索會推進${court.suit}研究。`,
       `確認出發會花 ${tariff.entry} 銀與今日 1 趟。倒下或撤退會結束本趟。`];
+    if (hasCourtBattles(key)) lines.push('正面戰鬥有 1～3 波，抵達後可看遭遇類型再選路線。');
+    if (mirrorAccess(profile, key, act).qualified) lines.push('本陵符合鏡戰資格，遇到首領時可自行選擇。');
+    const rescue = battleRecord(profile).departures ? `救援 ${recoveryFees.rescue} 銀` : '首次正式入陵免救援費';
+    lines.push(`戰敗回城　${rescue}、醫療 ${recoveryFees.medical} 銀，合計最多 ${recoveryFees.limit} 銀並以現金為限。`);
+    const { remaining, amount } = weeklyEliteReward(profile, key, day);
+    lines.push(`每週精英獎　剩 ${remaining}/${weeklyEliteLimit} 次 · ${court.suit}每次 +${amount} 銀。四陵共用，台灣時間週一 05:00 恢復。`);
     lines.push(wishLine(profile, key, day));
     if (profile.companion) lines.push(`同行　${companions[profile.companion].name} · 每趟親密 +5，上限 1,000。`);
     const boosts = expeditionBonuses(profile);
@@ -76,48 +88,116 @@ function expeditionScene(profile, day, page, tariff) {
   }
 
   const room = roomFor(expedition);
-  const court = courts[expedition.court ?? 'heart'];
   const lines = [];
   if (expedition.day !== day) lines.push(`-# 出發日 ${expedition.day}　·　此趟已付入陵費`);
   if (profile.companion) lines.push(`同行　${companions[profile.companion].name}`);
   switch (expedition.phase) {
-    case 'approach':
+    case 'approach': {
+      const mirrorAvailable = canStartMirror(profile, expedition);
+      if (page === 'mirror' && mirrorAvailable) {
+        const key = expedition.court ?? 'heart';
+        lines.push(`### ${courts[key].suit}鏡戰`,
+          `鏡中有人模仿你舉起武器。末波將迎戰旅人的鏡影，生命比原首領多 ${mirrorHealthBonus} 點，敵方招式傷害增加 ${Math.round((bossAttackMultiplier - 1) * 100)}%。`,
+          '沿用本趟的前兩波與探索獎勵。首次擊倒鏡影可獲得稱號。');
+        if (!profile.mirrorWins?.[key]) lines.push(`首勝稱號　「${mirrorVictoryTitle(key)}」`);
+        const actions = [['heart-fight-mirror', '挑戰鏡戰']];
+        if (canUseBossSupport(profile, expedition, true)) {
+          lines.push('可使用鏡戰首勝支援抵消末波攻擊加成，首勝照常頒發稱號。');
+          actions.push(['heart-fight-mirror-supported', '接受支援並挑戰']);
+        }
+        actions.push(['home', '回到探索選擇']);
+        return { lines, expedition, actions };
+      }
       lines.push(room.approach);
-      return { lines, expedition, actions: [['heart-fight', '回合戰鬥'], ['heart-investigate', '和平調查']] };
+      if (expedition.battle) {
+        const { label, waves } = expedition.battle;
+        lines.push(`**正面遭遇 · ${label}**　共 ${waves.length} 波，也可走和平調查。`);
+      }
+      if (isEliteEncounter(expedition)) {
+        const { remaining, amount } = weeklyEliteReward(profile, expedition.court ?? 'heart', day);
+        lines.push(remaining ? `本週精英獎剩 ${remaining} 次，戰勝或和平破解皆可領 +${amount} 銀。` :
+          '本週精英獎已領滿。成功仍會取得本趟的材料、研究與收藏。');
+      }
+      const actions = [['heart-fight', '回合戰鬥'], ['heart-investigate', '和平調查']];
+      const { deaths, bossWins } = battleRecord(profile);
+      if (canUseBossSupport(profile, expedition)) {
+        lines.push('可選首勝支援，移除末波額外攻擊加成。支援免費，首勝照常頒發稱號。');
+        actions.push(['heart-fight-supported', '接受首勝支援']);
+      } else if (isBossEncounter(expedition) && !bossWins[expedition.court ?? 'heart']) {
+        lines.push(`四陵累計戰敗 ${deaths}/${supportDeaths} 次。本陵首勝前可在達標後選用支援。`);
+      }
+      if (isBossEncounter(expedition) && !mirrorAvailable) {
+        const { level, visits } = mirrorAccess(profile, expedition.court ?? 'heart', expedition.act);
+        lines.push(level < mirrorLevel ? `鏡戰從 Lv.${mirrorLevel} 開放。` :
+          `鏡戰資格　遇第八幕首領、集齊四冠，或本陵實訪達 ${mirrorVisitGoal} 趟（目前 ${visits} 趟）。`);
+      }
+      return { lines, expedition, actions, mirrorAvailable };
+    }
     case 'investigate':
       if (!expedition.observed) {
         lines.push(room.search);
-        const label = room === redHeartActs[0] ? '觀察停擺順序' : '查閱通行線索';
+        const label = room.observeLabel ?? (room === redHeartActs[0] ? '觀察停擺順序' : '查閱通行線索');
         const actions = [['heart-observe', label]];
         if (expedition.bonuses?.negotiate) actions.push(['heart-negotiate', '向守衛打聽通行方法']);
+        const response = availableProfessionResponse(profile, expedition);
+        if (response) actions.push([response.action, response.label]);
         return { lines, expedition, actions };
       }
       lines.push(room.search, `> **線索**　${room.clue}`);
-      if (expedition.negotiated) lines.push(`**守衛指的路**　${room.bypass}`);
+      if (expedition.professionResponse === 'heart-deduce') lines.push(`**偵探筆記**　「${room.decoy}」與現場線索對不上。`);
+      else if (expedition.professionResponse === 'heart-audit-invitation') {
+        lines.push('**名冊覆核**　騎士指著補登欄。「第十三席是後補的，位子留著。少的是椅子。」');
+      } else if (expedition.negotiated) lines.push(`**守衛指的路**　${room.bypass}`);
       else if (expedition.bonuses?.hint) lines.push(`**觀察筆記**　你劃掉了「${room.decoy}」，這和線索對不上。`);
       const answers = [['heart-door', room.bypass], ['heart-wrong', room.decoy]];
       if (expedition.act % 2 === 0) answers.reverse();
       return { lines, expedition, actions: answers };
     case 'fight': {
-      const turn = guardTurn(expedition.round, expedition.bonuses);
+      const turn = combatTurn(expedition);
+      const { enemy, intent, canInterrupt, canBreakFormation, formation, formationBroken, shielded, tide, canTether,
+        mirrorSide } = turn;
       const full = maxHealth + (expedition.bonuses?.health ?? 0);
       const healing = breadHealing + (expedition.bonuses?.healing ?? 0);
-      const intent = court === courts.heart ? turn.intent : turn.alternate ?? turn.intent;
+      if (expedition.battle) {
+        const { label, wave, waves } = expedition.battle;
+        lines.push(`**${expedition.mirrorDuel ? '鏡戰' : `${label}遭遇`} · 第 ${wave + 1}/${waves.length} 波**`);
+      }
+      if (expedition.supported) lines.push('-# 已接受首勝支援，末波敵方招式移除攻擊加成。');
       lines.push(`**第 ${expedition.round + 1} 回合**`,
-        `♥ 生命 ${expedition.health}/${full}`, `⚔ ${court.guard} ${expedition.enemyHealth}/${guardHealth}`,
+        `♥ 生命 ${expedition.health}/${full}`, `⚔ ${enemy.name} ${expedition.enemyHealth}/${enemy.health}`,
         `> **守衛意圖**　${intent}`);
+      if (formation) {
+        const stance = formationBroken ? '盾陣已破，這一波攻擊傷害 +1。' :
+          shielded ? '盾陣完整，攻擊傷害 −1。' : '盾陣暫時露出空隙。';
+        lines.push(canBreakFormation ? `${stance}可趁這一回合換位破陣。` : stance);
+      }
+      if (tide) lines.push(`**潮汐 · ${tide.label}**　${tide.hint}`);
+      if (canTether) lines.push('現在可繫上纜繩，下回合抵住回流時仍能攻擊或使用補給。');
+      if (mirrorSide) lines.push(`**鏡像線索**　${mirrorSide === 'left' ? '左' : '右'}鏡那本書的藍線垂出了鏡框。`);
       if (expedition.detail) lines.push(expedition.detail);
-      const actions = [['heart-attack', '攻擊'], ['heart-defend', '防禦']];
+      const actions = mirrorSide ? [['heart-mirror-left', '攻擊左鏡'], ['heart-mirror-right', '攻擊右鏡']] :
+        [['heart-attack', '攻擊']];
+      actions.push(['heart-defend', '防禦']);
+      if (canInterrupt) actions.push(['heart-interrupt', '打斷蓄力']);
+      if (canBreakFormation) actions.push(['heart-break-formation', '破陣']);
+      if (canTether) actions.push(['heart-tether', '繫上纜繩']);
+      const response = availableProfessionResponse(profile, expedition, turn);
+      if (response) {
+        actions.push([response.action, response.label]);
+        const extra = response.action === 'heart-guard-counter' ? `，依防禦承傷 ${turn.guarded} 點` : '';
+        lines.push(`-# ${response.label}　可造成 ${turn.attack} 點傷害${extra}。每趟可用一次。`);
+      }
+      const supplies = [];
       if (profile.bread > 0 && expedition.health < full) {
-        actions.push(['heart-bread', `吃黑麥麵包 · 最多回復 ${healing}（剩 ${profile.bread}）`]);
+        supplies.push(['heart-bread', `吃黑麥麵包 · 最多回復 ${healing}（剩 ${profile.bread}）`]);
       }
       if (profile.life?.stock?.salve && expedition.health < full) {
-        actions.push(['heart-salve', `抹藥膏 · 最多回復 ${salveHealing}（剩 ${profile.life.stock.salve}）`]);
+        supplies.push(['heart-salve', `抹藥膏 · 最多回復 ${salveHealing}（剩 ${profile.life.stock.salve}）`]);
       }
       const assists = expedition.assist ? [] : availableSkills(profile);
-      if (assists.length) lines.push('-# 每場可請夥伴援護一次，與你一起攻擊。減傷只在當回合生效。');
-      if (expedition.assist) lines.push(`本場已用過「${expedition.assist}」。`);
-      return { lines, expedition, actions, assists };
+      if (assists.length) lines.push('-# 這趟戰鬥可請夥伴援護一次，與你一起攻擊。減傷只在當回合生效。');
+      if (expedition.assist) lines.push(`這趟已用過「${expedition.assist}」。`);
+      return { lines, expedition, actions, supplies, assists };
     }
   }
 }
@@ -185,7 +265,8 @@ function journal(profile, page) {
 export function renderCard(player, state, page = 'home', history = [], preview) {
   const { day, quote, tariff = prices, profile, version, receipt, notice } = state;
   const id = action => {
-    const dated = isMarketSale(action) || isPetTalk(action) || action.startsWith('show-') || action.startsWith('heart-enter');
+    const dated = isMarketSale(action) || isPetTalk(action) || action === confirmBlackMarket ||
+      action.startsWith('show-') || action.startsWith('heart-enter');
     return `${cardPrefix}${player}:${version}:${action}${dated ? `:${day}` : ''}`;
   };
   const button = (action, label, style = ButtonStyle.Primary) => ({
@@ -194,7 +275,7 @@ export function renderCard(player, state, page = 'home', history = [], preview) 
   const select = (action, placeholder, options) => row({
     type: ComponentType.StringSelect, custom_id: id(action), placeholder,
     options: Object.entries(options).map(([value, option]) => typeof option === 'string'
-      ? { value, label: option } : { value, label: option.name, description: option.keepsake })
+      ? { value, label: option } : { value, label: option.name, description: option.description ?? option.keepsake })
   });
   const secondary = (action, label) => button(action, label, ButtonStyle.Secondary);
   const lines = ['## 🔔 暮鐘鎮'];
@@ -218,7 +299,11 @@ export function renderCard(player, state, page = 'home', history = [], preview) 
       `${profile.tools.join('、')}　｜　${profile.keepsake}　｜　住處 ${profile.lodging}`,
       `經驗 ${profile.experience}（今日 ${earnedToday(profile, day)}/${dailyExperienceLimit}）　｜　紅心研究 ${profile.research}`,
       `圖鑑 ${profile.catalog.length ? profile.catalog.join('、') : '尚無登錄'}`);
-    if (profile.stage === 'complete') lines.push(produceStock(lifeState(profile, day).stock));
+    if (profile.stage === 'complete') {
+      lines.push(produceStock(lifeState(profile, day).stock));
+      const profession = activeProfession(profile);
+      if (profession) lines.push(`職業　${profession.name}`);
+    }
     const owned = Object.keys(courts).filter(key => profile.catalog.includes(`${courts[key].suit}王冠`));
     if (owned.length) {
       const selected = owned.find(key => page === `crown-${key}`) ?? owned[0];
@@ -269,11 +354,24 @@ export function renderCard(player, state, page = 'home', history = [], preview) 
     if (scene.free) components.push(select('allocate', '選一項屬性加 1 點', Object.fromEntries(scene.options)));
     const stats = scene.free ? [button('build-preset-battle', '推薦配點 · 戰鬥'), button('build-preset-travel', '推薦配點 · 探索')] : [];
     if (Object.keys(profile.attributes ?? {}).length) stats.push(secondary('build-reset', '收回全部配點'));
-    if (stats.length) components.push(row(...stats));
-    components.push(row(button('build-wear-battle', '穿上戰鬥裝'), button('build-wear-travel', '穿上探索裝')));
+    stats.push(secondary('attributes', '屬性說明'));
+    components.push(row(...stats));
+    const gearControls = [button('build-wear-battle', '穿上戰鬥裝'), button('build-wear-travel', '穿上探索裝')];
+    if (scene.canAcceptOutfitting) gearControls.push(button('build-accept-outfitting', '接下整備委託'));
+    components.push(row(...gearControls));
     const slots = scene.gear.filter(g => g.unlocked).map(g => secondary(`build-toggle-${g.key}`, `換${g.slot}`));
     if (slots.length) components.push(row(...slots));
-    components.push(row(secondary('bag', '角色與背包'), secondary('tombs', '四王遺夢'), secondary('home', '回到城鎮')));
+    components.push(row(secondary('profession', '職業手帳'), secondary('bag', '角色與背包'),
+      secondary('tombs', '四王遺夢'), secondary('home', '回到城鎮')));
+  } else if (page === 'profession' && inTown) {
+    const scene = professionScene(profile);
+    lines.push(...scene.lines);
+    if (Object.keys(scene.options).length) components.push(select('profession', '選擇已解鎖的職業', scene.options));
+    if (scene.recommendation) components.push(row(button('build-preset-profession', `推薦配點 · ${scene.recommendation}`)));
+    components.push(row(secondary('character', '配點與裝備'), secondary('bag', '角色與背包')));
+  } else if (page === 'attributes' && inTown) {
+    lines.push(...attributeScene(profile));
+    components.push(row(secondary('character', '配點與裝備'), secondary('profession', '職業手帳')));
   } else if (inTown && (page === 'friends' || page.startsWith('friend-'))) {
     const target = page.slice('friend-'.length);
     const key = Object.hasOwn(companions, target) ? target : profile.companion ?? 'slime';
@@ -408,16 +506,19 @@ export function renderCard(player, state, page = 'home', history = [], preview) 
       .map(([id, label]) => ({ ...secondary(`street-${id}`, label), disabled: key === id }));
     components.push(row(...routes.slice(0, 2)), row(...routes.slice(2)));
     components.push(row(secondary('residents', '居民與案件'), secondary('home', '回到城鎮')));
-  } else if (page === 'residents' && inTown) {
-    const scene = residentScene(profile, day, tariff);
+  } else if ((page === 'residents' || page === 'black-market' || page === 'seal-inquiry') && inTown) {
+    const scene = page === 'seal-inquiry' ? sealInquiryScene(profile, day) : residentScene(profile, day, tariff, page);
     lines.push(...scene.lines);
-    const walks = walkIndex(profile);
-    const cases = Number(Boolean(profile.purseCase?.closedDay)) + Number(Boolean(profile.honey?.closed));
-    lines.push(`**城鎮奇遇**　${walks.count + cases}/30　·　${walks.available ? walks.available + ' 處有新故事' : '散步紀錄可重讀'}`);
     if (scene.actions.length) components.push(row(...scene.actions.map(([action, label]) => button(action, label))));
-    components.push(row(secondary('honey', '王冠上的蜂蜜'), secondary('gazette', '本週傳聞'),
-      secondary('street-bell', '到鎮上散步')));
-    components.push(row(secondary('home', '回到城鎮')));
+    if (page !== 'residents') components.push(row(secondary('residents', '回到案件')));
+    else {
+      const walks = walkIndex(profile);
+      const cases = Number(Boolean(profile.purseCase?.closedDay)) + Number(Boolean(profile.honey?.closed));
+      lines.push(`**城鎮奇遇**　${walks.count + cases}/30　·　${walks.available ? walks.available + ' 處有新故事' : '散步紀錄可重讀'}`);
+      components.push(row(secondary('honey', '王冠上的蜂蜜'), secondary('gazette', '本週傳聞'),
+        secondary('street-bell', '到鎮上散步')));
+      components.push(row(secondary('home', '回到城鎮')));
+    }
   } else if (inTown && (page === 'theater' || page.startsWith('playbill-'))) {
     const scene = theaterScene(profile, day, page.slice('playbill-'.length));
     art.scene = 'theater';
@@ -503,9 +604,10 @@ export function renderCard(player, state, page = 'home', history = [], preview) 
     if (run?.phase === 'investigate' && options.some(item => item.label.length > 7)) {
       components.push(...options.map(item => row(item)));
     } else if (run?.phase === 'fight') {
-      components.push(row(...options.slice(0, 2)), ...options.slice(2).map(item => row(item)));
+      components.push(row(...options), ...adventure.supplies.map(([action, label]) => row(button(action, label))));
     } else if (options.length) components.push(row(...options));
-    if (trail) {
+    if (adventure.mirrorAvailable) components.push(row(secondary('mirror', '查看鏡戰')));
+    if (trail && page !== 'mirror') {
       const [, title] = encounters[run.court][run.encounter];
       lines.push(`-# 沿途見聞　〈${title}〉`);
       components.push(row(secondary('trail', run.encounterChoice === undefined ? '停下來看看' : '回看剛才的選擇')));
@@ -603,7 +705,15 @@ export function renderCard(player, state, page = 'home', history = [], preview) 
               art.scene = `crown-${key}`;
               lines.push(courts[key].crownNote);
             }
-          } else lines.push('出發時已扣除本趟額度與入陵費。本趟未獲得材料、研究或收藏。');
+          } else {
+            lines.push('出發時已扣除本趟額度與入陵費。本趟未獲得材料、研究或收藏。');
+            if (profile.expedition.recovery) {
+              const { rescue, medical, rescueWaived } = profile.expedition.recovery;
+              const waiver = rescueWaived ? '（首次正式入陵免救援費）' : '';
+              lines.push(`救援 ${rescue} 銀${waiver}、醫療 ${medical} 銀，實扣 ${rescue + medical} 銀。`,
+                '已回城休息，下一趟以滿生命出發。');
+            }
+          }
         } else {
           lines.push('### 第一晚已完成', '奶油把收據壓在旅館鑰匙旁。「聽，這回是上面的鐘。房間留好了，火把去啵啵那裡補。」',
             '優然在拓印角落畫了一扇維修門。再往紅心王陵裡走，遺夢錄的第一幕就從門後的地下工坊開始。');

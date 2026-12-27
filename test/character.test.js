@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { advanceCharacter, character, expeditionBonuses, levelAt, xpForLevel } from '../src/character.js';
+import { advanceCharacter, character, expeditionBonuses, levelAt, outfittingStatus, professionScene, xpForLevel } from '../src/character.js';
 import { advanceRedHeart } from '../src/red-heart.js';
 import { renderCard } from '../src/town-card.js';
 
@@ -37,7 +37,7 @@ test('gear changes combat and peaceful options only on new departures, and old f
   const equipped = advanceCharacter(profile, 'build-wear-battle').profile;
   const { values } = character(equipped);
   assert.deepEqual([values.strength, values.vitality, values.agility, values.will], [26, 22, 18, 15]);
-  const go = (p, action) => advanceRedHeart(p, 'heart-' + action, '2026-12-28').profile;
+  const go = (p, action) => advanceRedHeart(p, 'heart-' + action, '2026-12-28', undefined, () => 0).profile;
   const start = go(equipped, 'enter');
   assert.equal(advanceCharacter(start, 'build-toggle-heart').profile, undefined);
   let fight = go(start, 'fight');
@@ -46,6 +46,7 @@ test('gear changes combat and peaceful options only on new departures, and old f
   assert.equal(fight.expedition.enemyHealth, 9);
   assert.equal(go(go(fight, 'defend'), 'attack').expedition.enemyHealth, 1);
   const old = { ...fight, expedition: { ...fight.expedition, bonuses: undefined, health: 12 } };
+  delete old.expedition.battle;
   assert.equal(go(old, 'attack').expedition.health, 4);
   const explorer = advanceCharacter(profile, 'build-wear-travel').profile;
   assert.ok(expeditionBonuses(explorer).hint);
@@ -54,4 +55,47 @@ test('gear changes combat and peaceful options only on new departures, and old f
   assert.ok(negotiated.expedition.negotiated);
   assert.equal(go(negotiated, 'door').expedition.result, 'success');
   assert.equal(advanceRedHeart(go(start, 'investigate'), 'heart-negotiate'), null);
+});
+
+test('outfitting opens after both level and successful-visit gates and treats unequipped owned gear as filled', () => {
+  const old = { ...profile, courts: { spade: { research: 30 }, club: { research: 30 } }, research: 16,
+    gear: { heart: 'travel', spade: null }, relics: { heart: { visits: 15 } } };
+  const status = p => outfittingStatus(p).status;
+  assert.equal(status(old), 'locked');
+  const ready = { ...old, relics: {} };
+  assert.equal(outfittingStatus(ready).visits, 76);
+  assert.equal(status({ ...ready, experience: xpForLevel(80) - 1 }), 'locked');
+  assert.equal(status(ready), 'available');
+  assert.equal(status({ ...ready, experience: xpForLevel(81) }), 'available');
+  assert.deepEqual(outfittingStatus(ready).missing.map(slot => slot.key), ['diamond']);
+  assert.equal(status({ ...ready, successfulTrips: 125 }), 'available');
+  assert.equal(status({ ...ready, successfulTrips: 126 }), 'expired');
+  const allOwned = { ...ready, courts: { ...ready.courts, diamond: { research: 1 } }, gear: {} };
+  assert.equal(status(allOwned), 'complete');
+  assert.equal(advanceCharacter(allOwned, 'build-accept-outfitting').profile, undefined);
+  assert.equal(advanceCharacter({ ...ready, expedition: { phase: 'approach' } }, 'build-accept-outfitting').profile, undefined);
+});
+
+test('professions recognize completed experiences without a level requirement', () => {
+  const novice = { ...profile, experience: 0 };
+  const cases = [
+    ['detective', { purseCase: { witness: true, evidence: true } }, { purseCase: { closedDay: '2026-12-28' } }, '偵探'],
+    ['artisan', { life: { mastery: { gather: 25, fish: 25 } } }, { life: { mastery: { gather: 25, fish: 25, craft: 25 } } }, '生活職人'],
+    ['merchant', { exchange: { muted: true } }, { exchange: { date: '2026-12-28', holdings: {} } }, '契約商人'],
+    ['guardian', { expedition: { phase: 'ended', result: 'success', observed: true } },
+      { battleRecord: { departures: 8, deaths: 2, bossWins: { club: '2026-12-28' } } }, '鐵衛']
+  ];
+  for (const [id, incomplete, completed, name] of cases) {
+    assert.equal(advanceCharacter({ ...novice, ...incomplete }, `build-profession-${id}`).profile, undefined);
+    const ready = { ...novice, ...completed };
+    assert.equal(professionScene(ready).options[id], name);
+    const selected = advanceCharacter(ready, `build-profession-${id}`);
+    assert.deepEqual(selected.profile, { ...ready, profession: id });
+    assert.equal(selected.silver, 0);
+    assert.deepEqual(expeditionBonuses(selected.profile), expeditionBonuses(ready));
+    assert.equal(advanceCharacter({ ...ready, expedition: { phase: 'fight' } }, `build-profession-${id}`).profile, undefined);
+  }
+  assert.equal(professionScene({ ...novice, honey: { closed: '2026-12-28' } }).options.detective, '偵探');
+  assert.equal(advanceCharacter(novice, 'build-profession-constructor'), null);
+  assert.equal(advanceCharacter({ ...novice, profession: 'detective' }, 'build-preset-profession'), null);
 });

@@ -2,10 +2,12 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { ContainerBuilder } from 'discord.js';
 import { encounters, chooseEncounter, drawEncounter, encounterBook, trailScene } from '../src/encounters.js';
-import { advanceRedHeart } from '../src/red-heart.js';
+import { advanceRedHeart, combatTurn } from '../src/red-heart.js';
 import { renderCard } from '../src/town-card.js';
 import { framedReply } from '../src/card-frame.js';
 import { courtProgress, courts } from '../src/courts.js';
+import { canStartMirror } from '../src/mirror-duel.js';
+import { xpForLevel } from '../src/character.js';
 
 const day = '2026-12-27';
 const base = { stage: 'complete', name: '旅人', balance: 174, bread: 2, torch: 2, materials: 2,
@@ -67,7 +69,11 @@ for (const [key, stories] of Object.entries(encounters)) {
         assert.equal(trailScene(p.expedition).actions.length, 0);
         let fight = apply(p, 'heart-fight');
         assert.equal(fight.expedition.health, choice ? 12 : 14);
-        for (const step of ['attack', 'defend', 'attack', 'attack', 'defend', 'attack']) fight = apply(fight, 'heart-' + step);
+        for (const step of ['attack', 'defend', 'attack', 'attack', 'defend', 'attack']) {
+          const { mirrorSide } = combatTurn(fight.expedition);
+          const action = step === 'attack' && mirrorSide ? `mirror-${mirrorSide}` : step;
+          fight = apply(fight, `heart-${action}`);
+        }
         let calm = apply(p, 'heart-investigate');
         assert.equal(Boolean(calm.expedition.observed), Boolean(choice));
         if (!choice) calm = apply(calm, 'heart-observe');
@@ -131,4 +137,60 @@ test('invalid options, retreat, defeat and in-progress legacy saves do not manuf
   assert.equal(saved.research, 2);
   assert.equal(saved.encounters, undefined);
   assert.equal(chooseEncounter(saved, 'recall-heart-bench-1'), null);
+});
+
+test('a boss wave saved before red-heart techniques still uses its saved heavy strike', () => {
+  const legacy = { ...apply(base, 'heart-enter'), expedition: {
+    court: 'heart', day, act: 1, phase: 'fight', round: 0, health: 12, enemyHealth: 18,
+    battle: { label: '首領', wave: 2, waves: [
+      { name: '巡廊銀兔', health: 7, heavy: 4 },
+      { name: '雙兔前衛', health: 9, heavy: 8 },
+      { name: '雙兔工坊統領', health: 18, heavy: 12 }
+    ] }
+  } };
+  const ready = checkCard(legacy, 'home');
+  assert.match(ready.content, /雙兔工坊統領正在蓄力，下回合會使出重擊/);
+  assert.ok(!ready.components.some(row => row.components.some(item => item.label === '打斷蓄力')));
+  assert.equal(apply(legacy, 'heart-interrupt'), undefined);
+  const charged = apply(legacy, 'heart-attack');
+  assert.match(checkCard(charged, 'home').content, /重擊將造成 12 點傷害，防禦可降至 3 點/);
+  assert.equal(apply(charged, 'heart-defend').expedition.health, 9);
+});
+
+for (const [court, label] of [['club', '繫上纜繩'], ['spade', '破陣'], ['diamond', '攻擊左鏡']]) {
+  test(`an old single-guard ${court} save continues from its existing turn`, () => {
+    const legacy = { ...base, expedition: {
+      court, day, act: 1, phase: 'fight', round: 1, health: 12, enemyHealth: 12, drops: [1, 2]
+    } };
+    const ready = checkCard(legacy, 'home');
+    assert.ok(ready.content.includes(`${courts[court].guard} 12/14`));
+    assert.match(ready.content, /重擊將造成 8 點傷害/);
+    assert.ok(!ready.components.some(row => row.components.some(item => item.label === label)));
+    if (court === 'diamond') {
+      const preparing = { ...legacy, expedition: { ...legacy.expedition, round: 0 } };
+      assert.doesNotMatch(checkCard(preparing, 'home').content, /鏡像線索/);
+      assert.equal(apply(preparing, 'heart-mirror-left'), undefined);
+    }
+    const defended = apply(legacy, 'heart-defend');
+    assert.equal(defended.expedition.round, 2);
+    assert.equal(defended.expedition.health, 10);
+    assert.equal(apply(defended, 'heart-attack').expedition.enemyHealth, 7);
+  });
+}
+
+test('mirror duels need level 80, a boss and at least one independent path to eligibility', () => {
+  const boss = { phase: 'approach', court: 'heart', act: 7, battle: { label: '首領' } };
+  const trained = { ...base, experience: xpForLevel(80), research: 24, relics: { heart: { visits: 18 }, club: { visits: 45 } } };
+  const fourCrowns = Object.values(courts).map(court => `${court.suit}王冠`);
+  const visited = { ...trained, relics: { heart: { visits: 19 } } };
+  assert.equal(canStartMirror(trained, boss), false);
+  assert.equal(canStartMirror({ ...trained, catalog: fourCrowns.slice(0, 3) }, boss), false);
+  assert.equal(canStartMirror(visited, boss), true);
+  assert.equal(canStartMirror({ ...trained, catalog: fourCrowns }, boss), true);
+  assert.equal(canStartMirror(trained, { ...boss, act: 8 }), true);
+  assert.equal(canStartMirror({ ...visited, experience: xpForLevel(80) - 1, catalog: fourCrowns }, { ...boss, act: 8 }), false);
+  assert.equal(canStartMirror(visited, { ...boss, battle: { label: '精英' } }), false);
+  assert.equal(canStartMirror(visited, { ...boss, phase: 'investigate' }), false);
+  assert.equal(canStartMirror({ ...trained, relics: undefined, research: 19 }, boss), true);
+  assert.match(advanceRedHeart({ ...trained, expedition: boss }, 'heart-fight-mirror', day).notice, /尚未符合鏡戰資格/);
 });

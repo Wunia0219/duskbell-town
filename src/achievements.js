@@ -3,6 +3,8 @@ import { courtProgress, courts, hasStorybook } from './courts.js';
 import { levelAt } from './character.js';
 import { collectionSize } from './relics.js';
 import { masteryLimit } from './life.js';
+import { battleRecord, bossVictoryTitle } from './battle-recovery.js';
+import { mirrorVictoryTitle } from './mirror-duel.js';
 
 export const chapters = { town: '鎮上', courts: '往事', relics: '收藏', life: '手藝', friends: '相伴' };
 const count = records => Object.keys(records ?? {}).length;
@@ -67,6 +69,17 @@ export function achievements(profile) {
 
 const earned = item => item.value === item.goal;
 
+function battleTitles(profile, key) {
+  if (key !== 'courts') return {};
+  const { bossWins } = battleRecord(profile);
+  const titles = {};
+  for (const court of Object.keys(courts)) {
+    if (bossWins[court]) titles[`boss-${court}`] = bossVictoryTitle(court);
+    if (profile.mirrorWins?.[court]) titles[`mirror-${court}`] = mirrorVictoryTitle(court);
+  }
+  return titles;
+}
+
 export function achievementPage(profile, key) {
   const groups = achievements(profile);
   const all = Object.values(groups).flat();
@@ -79,16 +92,24 @@ export function achievementPage(profile, key) {
     lines.push(`${label}${item.hint}${progress}${wearing ? '　〔佩戴中〕' : ''}`);
     if (earned(item) && !wearing) choices[i] = item.title;
   }
+  for (const [id, title] of Object.entries(battleTitles(profile, key))) {
+    lines.push(`◆ ${title}${profile.title === title ? '　〔佩戴中〕' : ''}`);
+    if (profile.title !== title) choices[id] = title;
+  }
   lines.push('-# ◆ 已達成。挑一個稱號，讓奶油替你寫在名字旁邊。換稱號不花銀幣。');
   return { lines, choices };
 }
 
 export function wearTitle(profile, action) {
   if (profile?.stage !== 'complete' || activeExpedition(profile)) return null;
-  const match = /^title-([a-z]+)-([0-9]|off)$/.exec(action);
+  const match = /^title-([a-z]+)-([0-9]|off|(?:boss|mirror)-(?:heart|club|spade|diamond))$/.exec(action);
   if (!match || !Object.hasOwn(chapters, match[1])) return null;
   const [, key, index] = match;
   if (index === 'off') return profile.title ? change({ ...profile, title: null }, '收起稱號') : null;
+  if (index.startsWith('boss-') || index.startsWith('mirror-')) {
+    const title = battleTitles(profile, key)[index];
+    return title && title !== profile.title ? change({ ...profile, title }, `戴上稱號「${title}」`) : null;
+  }
   const item = achievements(profile)[key][index];
   if (!item || !earned(item) || item.title === profile.title) return null;
   return change({ ...profile, title: item.title }, `戴上稱號「${item.title}」`);

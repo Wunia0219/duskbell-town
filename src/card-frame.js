@@ -9,8 +9,11 @@ const streets = {
   bell: ['♢', 0xc09b69], quay: ['≈', 0x669ca2], stalls: ['❖', 0xab815c], wings: ['✧', 0x9c6881]
 };
 const buttons = {
-  'heart-fight': '⚔️', 'heart-investigate': '🔎', 'heart-observe': '🕯️', 'heart-negotiate': '💬',
-  'heart-attack': '⚔️', 'heart-defend': '🛡️', 'heart-bread': '🍞', 'heart-salve': '🧴',
+  'heart-fight': '⚔️', 'heart-fight-supported': '🤝', 'heart-investigate': '🔎', 'heart-observe': '🕯️', 'heart-negotiate': '💬',
+  'heart-attack': '⚔️', 'heart-defend': '🛡️', 'heart-interrupt': '🔧', 'heart-bread': '🍞', 'heart-salve': '🧴',
+  'heart-break-formation': '🪶', 'heart-tether': '⚓',
+  'heart-mirror-left': '🪞', 'heart-mirror-right': '🪞',
+  'heart-fight-mirror': '🪞', 'heart-fight-mirror-supported': '🤝', mirror: '🪞',
   'heart-retreat': '🚪', bag: '🎒', home: '🏰', life: '🌿', market: '⚖️', housing: '🗝️',
   residents: '📜', friends: '🐾', theater: '🎭', 'open-name': '🔔', tombs: '🏛️'
 };
@@ -35,8 +38,9 @@ export function frameTheme(page, profile, adventure) {
   const [suit, color] = palette[key] ?? ['✦', 0xb59566];
   if (!visit) return { color, suit };
   if (!run) return { color, suit, heading: courts[visit].name };
-  const stage = { approach: page === 'trail' && run.encounter ? '沿途見聞' : '抵達',
-    fight: '回合戰鬥', investigate: run.observed ? '通行線索' : '和平調查' }[run.phase];
+  const approach = { trail: run.encounter ? '沿途見聞' : '抵達', mirror: '鏡戰預覽' };
+  const stage = { approach: approach[page] ?? '抵達',
+    fight: run.mirrorDuel ? '鏡戰' : '回合戰鬥', investigate: run.observed ? '通行線索' : '和平調查' }[run.phase];
   const chapter = '一二三四五六七八'[(run.act ?? 1) - 1];
   return { color, suit, heading: courts[visit].name,
     subtitle: `第${chapter}幕 · ${roomFor(run).room}　／　${stage}`,

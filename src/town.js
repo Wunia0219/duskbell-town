@@ -7,6 +7,8 @@ import { courts } from './courts.js';
 import { companions } from './companion-stories.js';
 import { isPetTalk } from './companions.js';
 import { attributes } from './character.js';
+import { professions } from './professions.js';
+import { confirmBlackMarket } from './residents.js';
 import { chapters } from './achievements.js';
 import { districts } from './street-stories.js';
 import { streetScene } from './town-walks.js';
@@ -35,16 +37,21 @@ export function checkIdentity(expected, actual) {
 }
 
 const pages = new Set(['home', 'bag', 'market', 'red-heart', 'life', 'produce', 'housing', 'residents', 'story', 'story-ending']);
+pages.add('black-market');
+pages.add('seal-inquiry');
 pages.add('tombs');
 pages.add('finale');
 pages.add('dinner');
 pages.add('friends');
 pages.add('theater');
 pages.add('character');
+pages.add('profession');
+pages.add('attributes');
 pages.add('notes');
 pages.add('honey');
 pages.add('trail');
 pages.add('shelf');
+pages.add('mirror');
 for (const key of Object.keys(encounters)) pages.add(`chronicle-${key}`);
 for (const key of Object.keys(districts)) pages.add(`street-${key}`);
 for (const key of Object.keys(chapters)) pages.add(`marks-${key}`);
@@ -98,7 +105,8 @@ export async function respond(interaction, appId, { guildId, channelId }, game) 
   const [owner, rawVersion, cardAction, cardDay, extra] = interaction.customId.slice(cardPrefix.length).split(':');
   const version = Number(rawVersion);
   if (owner !== player || extra !== undefined || !/^\d+$/.test(rawVersion ?? '') || !Number.isSafeInteger(version)) return;
-  if (cardDay !== undefined && (!(isMarketSale(cardAction) || isPetTalk(cardAction) || cardAction.startsWith('show-') || cardAction.startsWith('heart-enter')) ||
+  if (cardDay !== undefined && (!(isMarketSale(cardAction) || isPetTalk(cardAction) || cardAction === confirmBlackMarket ||
+      cardAction.startsWith('show-') || cardAction.startsWith('heart-enter')) ||
       !/^\d{4}-\d{2}-\d{2}$/.test(cardDay))) return;
 
   let action = cardAction;
@@ -185,7 +193,8 @@ export async function respond(interaction, appId, { guildId, channelId }, game) 
     await interaction.deferUpdate();
     return showCard(interaction, state, `street-${key}-${interaction.values[0]}`);
   } else if (interaction.isStringSelectMenu() && /^title-[a-z]+$/.test(action)) {
-    if (!Object.hasOwn(chapters, action.slice(6)) || interaction.values.length !== 1 || !/^[0-9]$/.test(interaction.values[0])) return;
+    if (!Object.hasOwn(chapters, action.slice(6)) || interaction.values.length !== 1 ||
+        !/^(?:[0-9]|(?:boss|mirror)-(?:heart|club|spade|diamond))$/.test(interaction.values[0])) return;
     action += `-${interaction.values[0]}`;
   } else if (interaction.isStringSelectMenu() && /^wish-(heart|club|spade|diamond)$/.test(action)) {
     if (interaction.values.length !== 1 || !/^([1-9]|1[0-9])$/.test(interaction.values[0])) return;
@@ -198,6 +207,10 @@ export async function respond(interaction, appId, { guildId, channelId }, game) 
   } else if (interaction.isStringSelectMenu() && action === 'allocate') {
     if (interaction.values.length !== 1 || !Object.hasOwn(attributes, interaction.values[0])) return;
     action = `build-add-${interaction.values[0]}`;
+  } else if (interaction.isStringSelectMenu() && action === 'profession') {
+    const [profession] = interaction.values;
+    if (interaction.values.length !== 1 || (profession !== 'none' && !Object.hasOwn(professions, profession))) return;
+    action = `build-profession-${profession}`;
   } else if (interaction.isStringSelectMenu() && action === 'playbill') {
     if (interaction.values.length !== 1 || !/^[a-z]+-[01]$/.test(interaction.values[0])) return;
     const state = game.read(player);
@@ -241,9 +254,12 @@ export async function respond(interaction, appId, { guildId, channelId }, game) 
   if (action.startsWith('life-')) page = action.startsWith('life-sell-') ? 'produce' : 'life';
   if (action.startsWith('house-')) page = 'housing';
   if (action.startsWith('case-')) page = 'residents';
+  if (action.startsWith('case-inquiry-')) page = 'seal-inquiry';
+  if (action === confirmBlackMarket && !result.receipt) page = 'black-market';
   if (action.startsWith('pet-')) page = `friend-${action.split('-')[1]}`;
   if (action.startsWith('show-')) page = 'theater';
   if (action.startsWith('build-')) page = 'character';
+  if (action.startsWith('build-profession-') || action === 'build-preset-profession') page = 'profession';
   if (action.startsWith('note-')) page = `notes-${action.split('-')[1]}`;
   if (action.startsWith('story-')) {
     page = action.replace(/-reply-[a-z]+$/, '').replace('-read-', '-act-').replace('-finish', '-ending');

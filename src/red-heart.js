@@ -5,34 +5,93 @@ import { collect, rollRelics } from './relics.js';
 import { discoveries } from './investigation.js';
 import { accompany, availableSkills } from './companions.js';
 import { companions } from './companion-stories.js';
-import { expeditionBonuses } from './character.js';
+import { awardOutfitting, expeditionBonuses } from './character.js';
 import { drawEncounter, logEncounter } from './encounters.js';
+import { drawCourtBattle, isBossEncounter, isEliteEncounter, standardGuard, weeklyEliteReward } from './court-battles.js';
+import { battleRecord, bossAttackMultiplier, bossVictoryTitle, canUseBossSupport, recoveryCharges } from './battle-recovery.js';
+import { canStartMirror, mirrorVictoryTitle, mirrorWaves } from './mirror-duel.js';
+import { availableProfessionResponse } from './professions.js';
 
 export const maxHealth = 12;
-export const guardHealth = 14;
 export const breadHealing = 5;
 export const salveHealing = 8;
 const materialsPerClear = 2;
 const pass = '紅心工坊通行牌';
-
-const guardTurns = [
-  { intent: '守衛正在蓄力，下回合會使出重擊。', damage: 0, attack: 2 },
-  { intent: '守衛高舉鐵臂，這回合會造成 8 點傷害。防禦可降至 2 點。',
-    alternate: '重擊將造成 8 點傷害，防禦可降至 2 點。', damage: 8, attack: 2 },
-  { opening: true, damage: 0, attack: 5 }
+const tidePhases = [
+  { label: '漲潮', power: 0, hint: '水位上升，留意下一回合的潮招。' },
+  { label: '滿潮', power: -1, hint: '水流拖慢出手，攻擊傷害 −1。' },
+  { label: '退潮', power: 2, hint: '水退後露出破綻，攻擊傷害 +2。' }
 ];
 
-export function guardTurn(round, bonuses) {
-  const base = guardTurns[round % guardTurns.length];
-  const attack = base.attack + (bonuses?.power ?? 0);
-  if (base.opening) return { ...base, attack,
-    intent: `守衛的護板鬆開，這回合攻擊齒輪可造成 ${attack} 點傷害。`,
-    alternate: `對方露出破綻，現在攻擊能造成 ${attack} 點傷害。` };
-  return { ...base, attack };
+function combatEnemy(expedition) {
+  const { battle, court = 'heart' } = expedition;
+  // Unfinished trips from earlier builds still have one guard.
+  return battle ? battle.waves[battle.wave] : { ...standardGuard, name: courts[court].guard };
+}
+
+export function combatTurn(expedition) {
+  const enemy = combatEnemy(expedition);
+  // An interruption skips the pending strike without spending a player turn.
+  const move = expedition.round + (expedition.interrupted ? 1 : 0);
+  const round = move % 3;
+  const cycle = Math.floor(move / 3);
+  const strike = enemy.strikes ? enemy.strikes[cycle % enemy.strikes.length] :
+    { name: '重擊', damage: enemy.heavy, guarded: Math.floor(enemy.heavy / 4) };
+  const canInterrupt = round === 0 && expedition.battle?.interruptible === true && !expedition.interrupted &&
+    strike.interruptible !== false;
+  const formation = expedition.battle?.formation === true;
+  const formationBroken = formation && expedition.formationBroken === true;
+  const shielded = formation && !formationBroken && round !== 2;
+  const canBreakFormation = shielded && round === 0 && strike.breakable !== false;
+  const tide = expedition.battle?.tidal ? tidePhases[round] : undefined;
+  const canTether = Boolean(tide) && strike.tetherable === true && round === 0;
+  const tethered = Boolean(tide) && strike.tetherable === true && round === 1 && expedition.tethered === true;
+  const mirrors = expedition.battle?.mirrors === true;
+  const mirrorSide = mirrors && round === 0 ? ['left', 'right'][(cycle + expedition.battle.wave) % 2] : undefined;
+  const exposesSeal = Boolean(mirrorSide && strike.whenExposed);
+  const reflectsAttack = mirrors && round === 1 && strike.reflects === true;
+  const attack = (round === 2 ? 5 : 2) + (expedition.bonuses?.power ?? 0) + (tide?.power ?? 0) +
+    Number(formationBroken) - Number(shielded);
+  const exposed = mirrors && round === 1 && expedition.mirrorExposed && strike.whenExposed;
+  const incoming = exposed || strike;
+  const { battle } = expedition;
+  // Published boss damage already includes the ordinary final-wave multiplier.
+  let damageFactor = 1;
+  if (battle && battle.wave === battle.waves.length - 1) {
+    if (expedition.mirrorDuel) damageFactor *= bossAttackMultiplier;
+    if (expedition.supported) damageFactor /= bossAttackMultiplier;
+  }
+  const strikeDamage = Math.floor(incoming.damage * damageFactor);
+  const strikeGuarded = Math.floor(incoming.guarded * damageFactor);
+  const damage = round === 1 && !tethered ? strikeDamage : 0;
+  const guarded = round === 1 && !tethered ? strikeGuarded : 0;
+  const impact = `${strike.name}將造成 ${strikeDamage} 點傷害，防禦可降至 ${strikeGuarded} 點。`;
+  const reflectionWarning = strike.reflects ? '出手或合擊的傷害會被鏡面折回自己身上。' : '';
+  let warning = strike.warning ? `${strike.warning}下回合的${impact}${reflectionWarning}` : `${enemy.name}正在蓄力，下回合會使出重擊。`;
+  if (canInterrupt) warning += '每波可打斷一次，讓齒輪在下一回合露出。';
+  if (exposesSeal) {
+    const { damage, guarded } = strike.whenExposed;
+    warning += `命中真身可讓封印降至 ${Math.floor(damage * damageFactor)} 點傷害，防禦後剩 ${Math.floor(guarded * damageFactor)} 點。`;
+  }
+  const intent = [
+    warning,
+    tethered ? `${strike.name}來了，繫好的纜繩可抵消這次傷害。` : `${impact}${reflectionWarning}`,
+    `對方露出破綻，現在攻擊能造成 ${attack} 點傷害。`
+  ][round];
+  return { enemy, attack, damage, guarded, intent, canInterrupt, canBreakFormation, formation, formationBroken,
+    shielded, tide, canTether, tethered, mirrorSide, exposesSeal, reflectsAttack, strikeName: strike.name };
 }
 
 function finish(profile, detail, status, day) {
   const expedition = { ...profile.expedition, phase: 'ended', result: status, detail };
+  if (status === 'defeat') {
+    const record = battleRecord(profile);
+    const recovery = recoveryCharges(profile, record);
+    const total = recovery.rescue + recovery.medical;
+    return change({ ...profile, ...(total > 0 && { balance: profile.balance - total }),
+      battleRecord: { ...record, deaths: record.deaths + 1 }, expedition: { ...expedition, recovery }
+    }, `${detail}　救援 ${recovery.rescue} 銀、醫療 ${recovery.medical} 銀`, total ? -total : 0);
+  }
   if (status !== 'success') return change({ ...profile, expedition }, detail);
 
   const key = expedition.court ?? 'heart';
@@ -50,38 +109,102 @@ function finish(profile, detail, status, day) {
   for (const [index, act] of redHeartActs.entries()) {
     if (act.threshold > before && act.threshold <= result.research) rewards.push(`解鎖「${court.acts[index].title}」`);
   }
+  let next = logEncounter(result.profile, expedition, day);
+  if (profile.expedition.phase === 'fight' && isBossEncounter(expedition)) {
+    const record = battleRecord(profile);
+    if (!record.bossWins[key]) {
+      next = { ...next, battleRecord: { ...record, bossWins: { ...record.bossWins, [key]: day } } };
+      rewards.push(`取得稱號「${bossVictoryTitle(key)}」`);
+    }
+    if (expedition.mirrorDuel && !profile.mirrorWins?.[key]) {
+      next = { ...next, mirrorWins: { ...profile.mirrorWins, [key]: day } };
+      rewards.push(`取得稱號「${mirrorVictoryTitle(key)}」`);
+    }
+  }
+  let silver = 0;
+  if (isEliteEncounter(expedition)) {
+    const { week, count, amount, remaining } = weeklyEliteReward(next, key, day);
+    if (remaining) {
+      silver = amount;
+      next = { ...next, balance: next.balance + silver, weeklyElite: { week, count: count + 1 } };
+      rewards.push(`每週精英獎 +${silver} 銀（本週剩 ${remaining - 1} 次）`);
+    } else rewards.push('本週精英獎已領滿');
+  }
+  const outfitting = awardOutfitting(next);
+  if (outfitting.reward) rewards.push(outfitting.reward);
   expedition.rewards = rewards.join('、');
   return change({
-    ...logEncounter(result.profile, expedition, day), expedition, materials: profile.materials + materialsPerClear, catalog
-  }, `${detail}　${expedition.rewards}`);
+    ...outfitting.profile, expedition, materials: profile.materials + materialsPerClear, catalog
+  }, `${detail}　${expedition.rewards}`, silver);
 }
 
 function fight(profile, expedition, action, day) {
-  const turn = guardTurn(expedition.round, expedition.bonuses);
+  const turn = combatTurn(expedition);
+  const { enemy } = turn;
+  const interrupting = action === 'heart-interrupt';
+  const breakingFormation = action === 'heart-break-formation';
+  const rigging = action === 'heart-rig-tether';
+  const countering = action === 'heart-guard-counter';
+  const defending = action === 'heart-defend' || countering;
+  const tethering = action === 'heart-tether' || rigging;
+  const mirrorTarget = action.startsWith('heart-mirror-') ? action.slice('heart-mirror-'.length) : undefined;
+  if ((rigging || countering) && availableProfessionResponse(profile, expedition, turn)?.action !== action) return null;
+  if (interrupting && !turn.canInterrupt) return { notice: '這回合沒有可以打斷的蓄力，請看守衛意圖。' };
+  if (breakingFormation && !turn.canBreakFormation) return { notice: '這回合沒有破陣時機，請看守衛意圖。' };
+  if (tethering && !turn.canTether) return { notice: '等倒懸回流的預警出現時再繫纜繩。' };
+  if (mirrorTarget && !turn.mirrorSide) return { notice: '鏡中書吏換位時，才需要選擇一面鏡子。' };
+  if (turn.mirrorSide && action === 'heart-attack') return { notice: '看看哪面鏡子的藍線垂到框外，再選擇要攻擊哪一面。' };
   const full = maxHealth + (expedition.bonuses?.health ?? 0);
   let { health, enemyHealth } = expedition;
   let { bread } = profile;
   let { life } = profile;
   let detail;
   let assist;
+  let hit = 0;
+  let foundTrueMirror = false;
   const requested = /^heart-assist-([0-2])$/.exec(action);
   if (requested) {
     assist = availableSkills(profile)[Number(requested[1])];
     if (!assist || expedition.assist) return null;
     const restored = Math.min(assist.heal, full - health);
     health += restored;
-    const hit = turn.attack + assist.bonus;
-    enemyHealth = Math.max(0, enemyHealth - hit);
-    detail = `${companions[profile.companion].name}使出「${assist.name}」，合力造成 ${hit} 點傷害。`;
+    hit = turn.attack + assist.bonus;
+    foundTrueMirror = Boolean(turn.mirrorSide);
+    const outcome = turn.reflectsAttack ? '合擊打在鏡面上' : `合力造成 ${hit} 點傷害`;
+    detail = `${companions[profile.companion].name}使出「${assist.name}」，${outcome}。`;
     if (restored) detail += `回復 ${restored} 點生命。`;
   }
   switch (action) {
     case 'heart-attack':
-      enemyHealth = Math.max(0, enemyHealth - turn.attack);
-      detail = `你打中守衛，造成 ${turn.attack} 點傷害。`;
+      hit = turn.attack;
+      detail = turn.reflectsAttack ? '你的攻擊打在鏡面上。' : `你打中${enemy.name}，造成 ${hit} 點傷害。`;
+      break;
+    case 'heart-mirror-left':
+    case 'heart-mirror-right':
+      foundTrueMirror = mirrorTarget === turn.mirrorSide;
+      hit = foundTrueMirror ? turn.attack : 0;
+      detail = foundTrueMirror ? `你找到了${enemy.name}的真身，造成 ${hit} 點傷害。` :
+        '鏡面蕩開一圈波紋。你打中的是倒影，書吏毫髮無傷。';
       break;
     case 'heart-defend':
       detail = '你護住要害。';
+      break;
+    case 'heart-guard-counter':
+      hit = turn.attack;
+      detail = `你護住要害，從${enemy.name}的招式下反擊，造成 ${hit} 點傷害。`;
+      break;
+    case 'heart-interrupt':
+      detail = `你卡住發條，打斷${enemy.name}的${turn.strikeName}。齒輪露了出來。`;
+      break;
+    case 'heart-break-formation':
+      detail = `你趁換位撥開前盾，拆散${enemy.name}的盾陣。本波攻擊傷害 +1，下回合留意${turn.strikeName}。`;
+      break;
+    case 'heart-tether':
+      detail = `你把纜繩繫緊在石樁上，下回合可抵住${turn.strikeName}。`;
+      break;
+    case 'heart-rig-tether':
+      hit = turn.attack;
+      detail = `你用活結扣住石樁，順勢造成 ${hit} 點傷害。下回合可抵住${turn.strikeName}。`;
       break;
     case 'heart-salve': {
       if (!life?.stock?.salve) return { notice: '背包裡沒有旅行藥膏。' };
@@ -103,17 +226,41 @@ function fight(profile, expedition, action, day) {
     }
   }
 
-  const incoming = action === 'heart-defend' ? Math.floor(turn.damage / 4) : turn.damage;
+  const reflected = turn.reflectsAttack ? hit : 0;
+  enemyHealth = Math.max(0, enemyHealth - (hit - reflected));
+  if (reflected) detail += `鏡面把 ${reflected} 點傷害折回你身上。`;
+  const incoming = defending ? turn.guarded : turn.damage;
   const damage = enemyHealth === 0 ? 0 : Math.max(0, incoming - (assist?.guard ?? 0));
-  health = Math.max(0, health - damage);
-  if (damage) detail += `守衛的重擊造成 ${damage} 點傷害。`;
-  const next = { ...profile, bread, life, expedition: { ...expedition,
+  health = Math.max(0, health - damage - reflected);
+  if (damage) detail += `${enemy.name}的${turn.strikeName}造成 ${damage} 點傷害。`;
+  else if (enemyHealth && turn.damage && defending) detail += `你擋下了${enemy.name}的${turn.strikeName}。`;
+  else if (enemyHealth && turn.tethered) detail += `纜繩拉緊，你穩住腳步，避開了${turn.strikeName}。`;
+  const next = { ...profile, bread, ...(life !== profile.life && { life }), expedition: { ...expedition,
     ...(assist && { assist: assist.name }),
+    ...(interrupting && { interrupted: true }),
+    ...(breakingFormation && { formationBroken: true }),
+    ...((rigging || countering) && { professionResponse: action }),
     health, enemyHealth, round: expedition.round + 1, detail } };
-  const guard = courts[expedition.court ?? 'heart'].guard;
-  if (!enemyHealth) return finish(next, `擊倒${guard}`, 'success', day);
-  if (!health) return finish(next, `被${guard}擊倒`, 'defeat');
-  return change(next, `第 ${next.expedition.round} 回合　${detail}`);
+  if (tethering) next.expedition.tethered = true;
+  else delete next.expedition.tethered;
+  if (foundTrueMirror && turn.exposesSeal && enemyHealth) {
+    next.expedition.mirrorExposed = true;
+    next.expedition.detail += '鏡像散去，下一回合的蝶頁封印變弱了。';
+  } else delete next.expedition.mirrorExposed;
+  if (!health) return finish(next, `被${enemy.name}擊倒`, 'defeat', day);
+  if (!enemyHealth) {
+    const { battle } = expedition;
+    const following = battle?.waves[battle.wave + 1];
+    if (!following) return finish(next, `擊倒${enemy.name}`, 'success', day);
+
+    const waveDetail = `${detail}擊倒${enemy.name}。${following.name}接著擋在前方。`;
+    next.expedition = { ...next.expedition, battle: { ...battle, wave: battle.wave + 1 },
+      round: 0, enemyHealth: following.health, detail: waveDetail };
+    delete next.expedition.interrupted;
+    delete next.expedition.formationBroken;
+    return change(next, `第 ${battle.wave + 1} 波結束　${waveDetail}`);
+  }
+  return change(next, `第 ${next.expedition.round} 回合　${next.expedition.detail}`);
 }
 
 export function advanceRedHeart(profile, action, day, tariff = prices, random = Math.random) {
@@ -130,31 +277,55 @@ export function advanceRedHeart(profile, action, day, tariff = prices, random = 
     const run = { phase: 'approach', day, court, act, bonuses: expeditionBonuses(profile), drops: rollRelics(random) };
     const encounter = drawEncounter(profile, court, act, random);
     if (encounter) run.encounter = encounter;
+    const battle = drawCourtBattle(court, random);
+    if (battle) run.battle = battle;
     const joined = gain ? `，${companions[profile.companion].name}親密 +${gain}` : '';
     const firstVisits = { ...profile.firstVisits };
     firstVisits[court] ??= court === 'heart' ? profile.departureDay ?? day : day;
-    return change({ ...traveler, firstVisits, expedition: run }, `${roomFor(run).room}入陵費${joined}`, -tariff.entry);
+    const record = battleRecord(profile);
+    return change({ ...traveler, firstVisits, expedition: run,
+      battleRecord: { ...record, departures: record.departures + 1 }
+    }, `${roomFor(run).room}入陵費${joined}`, -tariff.entry);
   }
   if (!expedition) return null;
   const room = roomFor(expedition);
 
   switch (action) {
     case 'heart-fight':
+    case 'heart-fight-supported':
+    case 'heart-fight-mirror':
+    case 'heart-fight-mirror-supported': {
       if (expedition.phase !== 'approach') return null;
+      const mirrorDuel = action.startsWith('heart-fight-mirror');
+      const supported = action.endsWith('-supported');
+      if (mirrorDuel && !canStartMirror(profile, expedition)) return { notice: '這趟尚未符合鏡戰資格。' };
+      if (supported && !canUseBossSupport(profile, expedition, mirrorDuel)) return { notice: '這趟還不能使用首勝支援。' };
+      const run = mirrorDuel ? { ...expedition, mirrorDuel,
+        battle: { ...expedition.battle, waves: mirrorWaves(expedition.battle.waves) } } : expedition;
+      const enemy = combatEnemy(run);
       return change({ ...profile, expedition: {
-        ...expedition, phase: 'fight', round: 0, health: maxHealth + (expedition.bonuses?.health ?? 0), enemyHealth: guardHealth
-      } }, `迎戰${courts[expedition.court ?? 'heart'].guard}`);
+        ...run, ...(supported && { supported: true }),
+        phase: 'fight', round: 0, health: maxHealth + (run.bonuses?.health ?? 0), enemyHealth: enemy.health
+      } }, `${mirrorDuel ? '挑戰鏡戰，' : ''}迎戰${enemy.name}${supported ? '（首勝支援）' : ''}`);
+    }
     case 'heart-negotiate':
       if (expedition.phase !== 'investigate' || !expedition.bonuses?.negotiate || expedition.observed) return null;
       return change({ ...profile, expedition: { ...expedition, observed: true, negotiated: true } },
         '說明來意，問出了通行的訣竅');
+    case 'heart-deduce':
+    case 'heart-audit-invitation': {
+      const response = availableProfessionResponse(profile, expedition);
+      if (response?.action !== action) return null;
+      return change({ ...profile, expedition: { ...expedition, observed: true, professionResponse: action } }, response.label);
+    }
     case 'heart-investigate':
       if (expedition.phase !== 'approach') return null;
       return change({ ...profile, expedition: { ...expedition, phase: 'investigate',
         ...(expedition.encounterChoice === 1 && { observed: true }) } }, `在${room.room}展開調查`);
     case 'heart-observe':
       if (expedition.phase !== 'investigate' || expedition.observed) return null;
-      return change({ ...profile, expedition: { ...expedition, observed: true } }, `記下${room.room}的通行線索`);
+      return change({ ...profile, expedition: { ...expedition, observed: true } },
+        room.observeLabel ?? `記下${room.room}的通行線索`);
     case 'heart-door':
       if (expedition.phase !== 'investigate' || !expedition.observed) return null;
       return finish(profile, room.passage ?? `${room.bypass}，通過${room.room}`, 'success', day);
@@ -163,6 +334,13 @@ export function advanceRedHeart(profile, action, day, tariff = prices, random = 
       return { notice: `${discoveries[room.room].retry}\n-# 看看通行線索，還可以再試一次。` };
     case 'heart-attack':
     case 'heart-defend':
+    case 'heart-interrupt':
+    case 'heart-break-formation':
+    case 'heart-tether':
+    case 'heart-rig-tether':
+    case 'heart-guard-counter':
+    case 'heart-mirror-left':
+    case 'heart-mirror-right':
     case 'heart-bread':
     case 'heart-salve':
     case 'heart-assist-0':
