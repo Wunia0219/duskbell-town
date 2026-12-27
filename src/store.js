@@ -22,7 +22,7 @@ import { chooseEncounter } from './encounters.js';
 import { openExchange, orderDetails, setReminder } from './exchange.js';
 import { advanceNews } from './gazette.js';
 import { restoreBattleRecord } from './battle-recovery.js';
-import { reconcilePurseStanding } from './faction-standing.js';
+import { reconcileFactionStanding } from './faction-standing.js';
 
 function advanceGame({ profile, day, quote, tariff }, action, value, random, board) {
   if (action.startsWith('trade-')) return orderDetails(profile, board(), action);
@@ -135,7 +135,7 @@ export function openGame(filename, now = Date.now, random = Math.random) {
       // Earlier research caps could hide additional clears before visits were saved.
       profile.successfulTrips = Math.max(successfulExpeditions(profile), historicalClears.get(player).total);
     }
-    return { day, tariff, quote: marketQuote(day, tariff), version: row?.version ?? 0, profile: reconcilePurseStanding(profile) };
+    return { day, tariff, quote: marketQuote(day, tariff), version: row?.version ?? 0, profile: reconcileFactionStanding(profile) };
   }
 
   function apply(player, expectedVersion, action, value) {
@@ -154,7 +154,7 @@ export function openGame(filename, now = Date.now, random = Math.random) {
         const next = advanceGame(state, action, value, random, () => readBoard(timestamp));
         if (next?.profile) {
           const version = state.version + 1;
-          const profile = reconcilePurseStanding(next.profile);
+          const profile = reconcileFactionStanding(next.profile);
           save.run(player, version, JSON.stringify(profile));
           const receipt = writeReceipt.get(player, expectedVersion, action, choice ?? '', state.day,
             next.label, next.silver, profile.balance ?? null);

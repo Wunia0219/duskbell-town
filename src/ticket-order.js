@@ -79,6 +79,15 @@ export function canRevisitTicketOffice(profile) {
   return Boolean(inquiryVerdict(order?.inquiry, order?.seized));
 }
 
+export function ticketSocialFacts(profile) {
+  const order = profile?.ticketOrder;
+  const incident = order?.seized;
+  const verdict = inquiryVerdict(order?.inquiry, incident);
+  if (!verdict) return {};
+  const returned = sameIncident(order.remedy, incident) ? order.remedy : undefined;
+  return { verdict, returned, ledgerReview: ticketLedgerReview(order) };
+}
+
 export function ticketOrderActionUsesDay(action) {
   return Object.hasOwn(acceptances, action) || action === 'ticket-order-deliver' ||
     action === `${inquiryPrefix}verdict` || action === confirmTicketSentence;
@@ -258,6 +267,7 @@ export function ticketOrderScene(profile, day, tariff, page) {
       `**合法存檔**　送到${routes.legal.destination}，交給${routes.legal.recipient}。報酬 ${tariff.reward} 銀。`,
       `**黑市密令**　送到${routes.secret.destination}，交給${routes.secret.recipient}。成功報酬 ${secretPay(tariff)} 銀，有三分之一機會被查獲。`,
       `**查獲代價**　樣票會被查扣，本次沒有報酬。證詞與物證齊全才會通緝；可申辯、自首或請在場證人作證。裁決成立才罰裁決日合法報酬的 60%（今日 ${fine} 銀），最多扣現金餘額。裁決後可免費交還原票。`,
+      '**聲望**　裁決成立時劇院與商會聲望各降 1。交還原票可回補劇院聲望，原票交還且交接簿核對完成後可回補商會聲望。',
       '接案時鎖定報酬。兩條路共用每日 1 次交差額度，交付成功才用掉。未交付的委託可跨日免費放棄。');
     actions.push(['ticket-order-accept-legal', '接受合法存檔'], ['ticket-order-accept-secret', '確認接受黑市密令']);
     return { lines, actions };

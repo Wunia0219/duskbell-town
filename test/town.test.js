@@ -3462,10 +3462,10 @@ test('the ticket office revisits old verdicts and current remedies without settl
     const order = await press(await theater(player), '查看首演樣票委託', player);
     return press(order, '查看樣票盤查', player);
   };
-  const otherResidents = async () => {
+  const boboDialogue = async () => {
     const residents = await press(await interact(), '居民與案件');
-    const dialogue = card => card.frame.components.filter(part => part.type === Type.TextDisplay).at(-2).content;
-    return [dialogue(await press(residents, '回訪啵啵')), dialogue(await press(residents, '商會櫃檯'))];
+    const card = await press(residents, '回訪啵啵');
+    return card.frame.components.filter(part => part.type === Type.TextDisplay).at(-2).content;
   };
 
   for (const player of [upheld, cleared]) {
@@ -3478,9 +3478,8 @@ test('the ticket office revisits old verdicts and current remedies without settl
   for (const action of ['case-accept', 'case-witness', 'case-evidence']) assert.ok(act(action).receipt);
   now += dayLength;
   assert.ok(act('case-report').receipt);
-  const originalResidents = await otherResidents();
-  assert.match(originalResidents[0], /啵啵好感/);
-  assert.match(originalResidents[1], /商會聲望/);
+  const originalBobo = await boboDialogue();
+  assert.match(originalBobo, /啵啵好感/);
   now += dayLength;
   for (const player of [upheld, cleared]) {
     for (const action of ['ticket-order-accept-secret', 'ticket-order-pickup', 'ticket-order-deliver',
@@ -3534,7 +3533,7 @@ test('the ticket office revisits old verdicts and current remedies without settl
   assert.match((await interact(revisitEvent)).content, /你付的 12 銀已記入帳簿/);
   assert.ok(act('ticket-order-remedy').receipt);
   assert.ok(act('buy-bread').receipt);
-  assert.deepEqual(await otherResidents(), originalResidents);
+  assert.equal(await boboDialogue(), originalBobo);
   game.close();
   now++;
   game = reopen();
@@ -3548,7 +3547,155 @@ test('the ticket office revisits old verdicts and current remedies without settl
   assert.equal((await interact(revisitEvent)).content, reread.content);
   assert.deepEqual(read(), settled);
   assert.deepEqual(game.receipts(upheld), silverReceipts);
-  assert.deepEqual(await otherResidents(), originalResidents);
+  assert.equal(await boboDialogue(), originalBobo);
+});
+
+test('theater ticket verdicts and remedies change only the relevant faction standing once', async t => {
+  const directory = mkdtempSync(join(tmpdir(), 'duskbell-ticket-standing-'));
+  const file = join(directory, 'test.sqlite');
+  const dayLength = 86_400_000;
+  let now = Date.parse('2026-12-27T04:59:59.999+08:00');
+  const reopen = () => openGame(file, () => now, () => 0.1);
+  let game = reopen();
+  t.after(() => {
+    game.close();
+    rmSync(directory, { recursive: true });
+  });
+
+  const traveler = '42';
+  const returned = '43';
+  const cleared = '44';
+  const repaired = '45';
+  const players = [traveler, returned, cleared, repaired];
+  const read = (player = traveler) => game.read(player);
+  const act = (action, player = traveler) => game.apply(player, read(player).version, action, read(player).day);
+  const interact = (event = input, player = traveler) => respond({ ...event, user: { id: player } }, app, scope, game);
+  const click = (card, label) => {
+    const item = card.components.flatMap(row => row.components).find(component => component.label === label);
+    assert.ok(item, label);
+    return { ...button, customId: item.custom_id };
+  };
+  const press = (card, label, player = traveler) => interact(click(card, label), player);
+  const theater = async (player = traveler) => press(await interact(input, player), '愚者之夜', player);
+  const order = async (player = traveler) => press(await theater(player), '查看首演樣票委託', player);
+  const inquiry = async (player = traveler) => press(await order(player), '查看樣票盤查', player);
+  const guild = async (player = traveler) => {
+    const residents = await press(await interact(input, player), '居民與案件', player);
+    return press(residents, '商會櫃檯', player);
+  };
+  const ledgerSteps = ['ledger-accept', 'ledger-recipient-legal', 'ledger-submit'];
+  const reconcileLedger = player => {
+    for (const step of ledgerSteps) assert.ok(act(`ticket-order-inquiry-${step}`, player).receipt);
+  };
+  const receipt = card => card.content.match(/收據 #\d+/)?.[0];
+
+  for (const player of players) {
+    completeTutorial(game, player);
+    for (const action of ['honey-boat', 'honey-slip']) assert.ok(act(action, player).receipt);
+  }
+  now += dayLength;
+  for (const player of players) assert.ok(act('honey-report', player).receipt);
+  now += dayLength;
+  assert.match((await order()).content, /劇院與商會聲望各降 1/);
+  for (const player of players) {
+    for (const action of ['ticket-order-accept-secret', 'ticket-order-pickup', 'ticket-order-deliver',
+      'ticket-order-inquiry-rumor', 'ticket-order-inquiry-testimony', 'ticket-order-inquiry-evidence',
+      'ticket-order-inquiry-check', 'ticket-order-inquiry-defense']) assert.ok(act(action, player).receipt);
+  }
+  assert.equal(read().profile.ticketSocialEffects, undefined);
+  assert.doesNotMatch((await theater()).content, /劇院提高警戒/);
+  assert.doesNotMatch((await guild()).content, /首演樣票案的裁決/);
+
+  for (const player of [returned, repaired]) {
+    assert.ok(act('ticket-order-inquiry-verdict', player).receipt);
+    assert.ok(act('ticket-order-remedy', player).receipt);
+  }
+  reconcileLedger(repaired);
+  const olderStanding = { guild: 3, theater: 2, press: 4 };
+  const olderAffinity = { bobo: 5 };
+  const legacyProfile = player => {
+    const { ticketSocialEffects, ...profile } = read(player).profile;
+    assert.ok(ticketSocialEffects.conviction);
+    return { ...profile, standing: olderStanding, residentAffinity: olderAffinity };
+  };
+  const legacyReturned = legacyProfile(returned);
+  const legacyRepaired = legacyProfile(repaired);
+  const insufficient = read(cleared).profile;
+  insufficient.ticketOrder.inquiry.evidence.source = '另一案的交接簿';
+  game.close();
+  const db = new DatabaseSync(file);
+  const writeSave = db.prepare('UPDATE saves SET profile = ? WHERE player = ?');
+  writeSave.run(JSON.stringify(legacyReturned), returned);
+  writeSave.run(JSON.stringify(legacyRepaired), repaired);
+  writeSave.run(JSON.stringify(insufficient), cleared);
+  db.close();
+  now++;
+  game = reopen();
+
+  const returnedState = read(returned);
+  assert.deepEqual(returnedState.profile.standing, { ...olderStanding, guild: 2 });
+  assert.deepEqual(returnedState.profile.residentAffinity, olderAffinity);
+  assert.deepEqual(returnedState.profile.ticketOrder, legacyReturned.ticketOrder);
+  assert.match((await theater(returned)).content, /劇院警戒已解除/);
+  assert.match((await guild(returned)).content, /原票已交還劇院.*等票房收到交接簿核對紀錄/);
+  assert.deepEqual(read(returned), returnedState);
+  reconcileLedger(returned);
+  assert.deepEqual(read(returned).profile.standing, olderStanding);
+  assert.equal(read(returned).profile.ticketSocialEffects.guildRecovery, read(returned).day);
+
+  const repairedState = read(repaired);
+  assert.deepEqual(repairedState.profile.standing, olderStanding);
+  assert.deepEqual(repairedState.profile.residentAffinity, olderAffinity);
+  assert.deepEqual(repairedState.profile.ticketOrder, legacyRepaired.ticketOrder);
+  assert.deepEqual(Object.keys(repairedState.profile.ticketSocialEffects).sort(), ['conviction', 'guildRecovery', 'ticketReturned']);
+  assert.ok(act('buy-bread', repaired).receipt);
+  assert.deepEqual(read(repaired).profile.standing, olderStanding);
+
+  assert.ok(act('ticket-order-inquiry-verdict', cleared).receipt);
+  assert.ok(act('ticket-order-remedy', cleared).receipt);
+  reconcileLedger(cleared);
+  assert.equal(read(cleared).profile.ticketSocialEffects, undefined);
+  assert.deepEqual(read(cleared).profile.standing, insufficient.standing);
+  assert.doesNotMatch((await theater(cleared)).content, /劇院提高警戒/);
+  assert.match((await guild(cleared)).content, /證據不足.*聲望照舊/);
+
+  const conviction = click(await inquiry(), '確認守衛裁決 · 實扣 18 銀');
+  const convictedCard = await interact(conviction);
+  const convictionReceipt = receipt(convictedCard);
+  assert.ok(convictionReceipt);
+  assert.deepEqual(read().profile.standing, { theater: -1, guild: -1 });
+  assert.deepEqual(read().profile.ticketSocialEffects, { conviction: read().day });
+  assert.equal(read().profile.residentAffinity, undefined);
+  assert.match((await theater()).content, /劇院聲望\*\*　-1[\s\S]*劇院提高警戒.*合法委託照常/);
+  assert.match((await guild()).content, /商會聲望\*\*　-1[\s\S]*首演樣票案的裁決/);
+  assert.ok(act('ticket-order-inquiry-compensation-confirm').receipt);
+  assert.ok(act('ticket-order-inquiry-sentence-confirm').receipt);
+  assert.ok(act('buy-bread').receipt);
+  assert.deepEqual(read().profile.standing, { theater: -1, guild: -1 });
+  reconcileLedger(traveler);
+  assert.deepEqual(read().profile.standing, { theater: -1, guild: -1 });
+  assert.match((await guild()).content, /交接簿已核對.*等劇院收回原票/);
+  assert.match((await theater()).content, /劇院提高警戒/);
+
+  const giveBack = click(await inquiry(), '交還劇院樣票');
+  const returnReceipt = receipt(await interact(giveBack));
+  assert.ok(returnReceipt);
+  assert.deepEqual(read().profile.standing, { theater: 0, guild: 0 });
+  assert.equal(read().profile.residentAffinity, undefined);
+  assert.match((await theater()).content, /劇院聲望\*\*　0[\s\S]*劇院警戒已解除/);
+  assert.match((await guild()).content, /商會聲望\*\*　0[\s\S]*商會邀請 · 劇院檔案/);
+
+  game.close();
+  now += dayLength;
+  game = reopen();
+  const settled = read();
+  assert.equal(receipt(await interact(conviction)), convictionReceipt);
+  assert.equal(receipt(await interact(giveBack)), returnReceipt);
+  assert.equal(act('ticket-order-remedy').receipt, undefined);
+  assert.deepEqual(read(), settled);
+  assert.deepEqual(read(returned).profile.standing, olderStanding);
+  assert.deepEqual(read(repaired).profile.standing, olderStanding);
+  assert.deepEqual(read(repaired).profile.ticketSocialEffects, repairedState.profile.ticketSocialEffects);
 });
 
 test('the NPC lantern report resumes old prop-room notes and settles a false report only once', async t => {

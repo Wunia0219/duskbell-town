@@ -6,7 +6,7 @@ import { dailyLifeActions, lifeJobs, lifeProducts, lifeState, masteryLimit } fro
 import { isMarketSale } from './market.js';
 import { exchangeScene } from './exchange.js';
 import { newsScene } from './gazette.js';
-import { boboCautionLine, guildLines } from './faction-standing.js';
+import { boboCautionLine, guildLines, ticketTheaterLines } from './faction-standing.js';
 import { canOpenGuildLedger, guildLedgerActionUsesDay, guildLedgerScene } from './guild-ledger.js';
 import { canOpenPropRoom, propRoomActionUsesDay, propRoomScene } from './prop-room.js';
 import { canOpenLanternReport, lanternReportActionUsesDay, lanternReportScene } from './lantern-report.js';
@@ -540,7 +540,7 @@ export function renderCard(player, state, page = 'home', history = [], preview) 
   } else if (page === ticketOfficeRevisitPage && inTown) {
     const scene = ticketOrderScene(profile, day, tariff, page);
     art.scene = 'theater';
-    lines.push(...scene.lines);
+    lines.push(...scene.lines, ...ticketTheaterLines(profile));
     const back = [secondary('theater', '回到劇院')];
     if (canRevisitTicketOffice(profile)) back.unshift(secondary('ticket-order-inquiry', '回到樣票盤查'));
     components.push(row(...back));
@@ -605,6 +605,7 @@ export function renderCard(player, state, page = 'home', history = [], preview) 
     const scene = theaterScene(profile, day, page.slice('playbill-'.length));
     art.scene = 'theater';
     lines.push(...scene.lines);
+    if (page === 'theater') lines.push(...ticketTheaterLines(profile));
     if (scene.actions.length) components.push(row(...scene.actions.map(([action, label]) => button(action, label))));
     if (Object.keys(scene.archive).length) components.push(select('playbill', '重讀謝幕後記', scene.archive));
     const back = [secondary('home', '回到城鎮')];
