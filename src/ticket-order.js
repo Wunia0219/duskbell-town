@@ -20,6 +20,11 @@ export const ticketLedgerPage = `${inquiryPrefix}ledger`;
 export const ticketHushPage = `${inquiryPrefix}hush`;
 const payHushFee = `${ticketHushPage}-pay`;
 const refuseHushFee = `${ticketHushPage}-refuse`;
+export const ticketTransferPage = `${inquiryPrefix}transfer`;
+const registerArrest = `${ticketTransferPage}-arrest`;
+const confirmTransfer = `${ticketTransferPage}-confirm`;
+const hearing = '守衛審理席';
+const pendingTransferNotice = '完成逮捕登記與移送後，才可確認守衛裁決。';
 const ledgerActions = {
   accept: `${ticketLedgerPage}-accept`,
   confirmRecipient: `${ticketLedgerPage}-recipient-legal`,
@@ -115,6 +120,16 @@ function ticketHushOffer(order) {
     decision: sameIncident(hushDecision, seized) ? hushDecision : undefined,
     closed: sameIncident(inquiry?.warrant, seized) || Boolean(inquiryVerdict(inquiry, seized))
   };
+}
+
+function ticketCustody(order) {
+  const incident = order.seized;
+  const warrant = order.inquiry?.warrant;
+  if (!incident || !sameIncident(warrant, incident)) return {};
+  const arrest = sameIncident(order.arrest, incident) && order.arrest.warrantDay === warrant.day ? order.arrest : undefined;
+  const transfer = arrest && sameIncident(order.transfer, incident) && order.transfer.arrestDay === arrest.day
+    ? order.transfer : undefined;
+  return { warrant, arrest, transfer };
 }
 
 function ticketInquiryDetails(order) {
@@ -217,6 +232,21 @@ export function advanceTicketOrder(profile, action, day, tariff, confirmationDay
   if (!incident) return { notice: '查無首演樣票的查扣紀錄。' };
   const inquiry = order.inquiry ?? {};
   const verdict = inquiryVerdict(inquiry, incident);
+  if (action === registerArrest || action === confirmTransfer) {
+    if (verdict) return { notice: '本案已裁決，可以重讀案卷。' };
+    const { warrant, arrest, transfer } = ticketCustody(order);
+    if (!warrant) return { notice: '守衛核對證詞和物證並發出本案通緝後，才可辦理逮捕與移送。' };
+    const stamp = { day, event: incident.event, transferDay: incident.day };
+    if (action === registerArrest) {
+      if (arrest) return { notice: '本案已登記逮捕。' };
+      return change({ ...profile, ...update({ arrest: { ...stamp, warrantDay: warrant.day, by: watch } }) },
+        `${watch}依通緝登記逮捕`);
+    }
+    if (!arrest) return { notice: '請先完成逮捕登記。' };
+    if (transfer) return { notice: '本案已移送守衛審理席。' };
+    const handoff = { ...stamp, arrestDay: arrest.day, from: arrest.by, to: hearing };
+    return change({ ...profile, ...update({ transfer: handoff }) }, `將旅人及案卷移送${hearing}`);
+  }
   if (action === payHushFee || action === refuseHushFee) {
     const offer = ticketHushOffer(order);
     if (!offer) return { notice: '本案沒有封口費提議。' };
@@ -280,7 +310,8 @@ export function advanceTicketOrder(profile, action, day, tariff, confirmationDay
   }
   if (action.startsWith(inquiryPrefix)) {
     return advanceInquiry(profile, action.slice(inquiryPrefix.length), day, tariff, confirmationDay, {
-      incident, inquiry, details: ticketInquiryDetails(order), update: next => update({ inquiry: next })
+      incident, inquiry, details: ticketInquiryDetails(order), update: next => update({ inquiry: next }),
+      verdictHold: ticketCustody(order).transfer ? undefined : pendingTransferNotice
     });
   }
   return null;
@@ -378,6 +409,32 @@ function ticketHushScene(profile, offer) {
   return { lines, actions };
 }
 
+function ticketTransferScene({ warrant, arrest, transfer }, verdict) {
+  const lines = ['### 首演樣票案 · 逮捕與移送'];
+  const actions = [];
+  if (transfer) {
+    lines.push(`**逮捕登記 · ${arrest.day}**　由${arrest.by}依本案通緝登記。`,
+      `**移送完成 · ${transfer.day}**　旅人與案卷已移送${transfer.to}。可回盤查頁續辦裁決。`);
+  } else if (verdict) {
+    lines.push('本案已裁決，可回盤查頁重讀。');
+  } else if (!warrant) {
+    lines.push('守衛核對證詞和物證並發出本案通緝後，才可辦理逮捕與移送。');
+  } else {
+    lines.push(
+      `**流程**　${watch}依本案通緝登記逮捕，再將旅人與案卷移送${hearing}。`,
+      '**影響**　逮捕與移送只登記，不扣款或消耗每日額度。期間可照常進行合法活動。',
+      '**審理**　可申辯、自首或請在場證人作證，已入卷的資料會保留。移送後另行確認裁決，成立才實扣罰款，最多扣現金餘額。'
+    );
+    if (arrest) {
+      lines.push(`**逮捕登記 · ${arrest.day}**　由${arrest.by}登記，等候移送。`);
+      actions.push([confirmTransfer, `確認移送${hearing}`]);
+    } else {
+      actions.push([registerArrest, '辦理逮捕登記']);
+    }
+  }
+  return { lines, actions };
+}
+
 export function ticketOrderScene(profile, day, tariff, page) {
   const order = profile.ticketOrder;
   if (page === ticketOfficeRevisitPage) return ticketOfficeRevisitScene(order);
@@ -404,6 +461,8 @@ export function ticketOrderScene(profile, day, tariff, page) {
 
   const incident = order.seized;
   const verdict = inquiryVerdict(order.inquiry, incident);
+  const custody = ticketCustody(order);
+  if (page === ticketTransferPage) return ticketTransferScene(custody, verdict);
   const sentence = ticketSentence(order);
   const compensation = incident && sameIncident(order.compensation, incident) ? order.compensation : undefined;
   const ledgerReview = ticketLedgerReview(order);
@@ -445,8 +504,15 @@ export function ticketOrderScene(profile, day, tariff, page) {
     const response = hushOffer ? ticketHushResponse(hushOffer) : witnessResponses[reaction?.outcome];
     const opening = response ? `${whereabouts}\n**證人反應｜${reaction.source}**　${response}` : whereabouts;
     const scene = inquiryScene(profile, day, tariff, {
-      incident, inquiry: order.inquiry ?? {}, details: ticketInquiryDetails(order), prefix: inquiryPrefix, opening
+      incident, inquiry: order.inquiry ?? {}, details: ticketInquiryDetails(order), prefix: inquiryPrefix, opening,
+      verdictHold: custody.transfer ? undefined : pendingTransferNotice
     });
+    if (custody.transfer) {
+      scene.lines.push(`**已移送 · ${custody.transfer.day}**　旅人與案卷已移送${custody.transfer.to}。`);
+    } else if (custody.warrant && !scene.verdict) {
+      if (custody.arrest) scene.lines.push(`**已登記逮捕 · ${custody.arrest.day}**　等候移送。`);
+      scene.actions.push([ticketTransferPage, custody.arrest ? '續辦移送' : '查看逮捕與移送']);
+    }
     if (hushOffer && !hushOffer.decision && !hushOffer.closed) {
       scene.actions.push([ticketHushPage, '查看封口費提議']);
     }

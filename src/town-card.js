@@ -36,7 +36,7 @@ import { confirmHoneyDisguise, confirmHoneyVerdict, honeyScene } from './honey.j
 import { canOpenTheaterDelivery, cargoActionUsesDay, theaterDeliveryScene } from './theater-delivery.js';
 import {
   canOpenTicketOrder, canRevisitTicketOffice, ticketCompensationPage, ticketHushPage, ticketLedgerPage, ticketOfficeRevisitPage,
-  ticketOrderActionUsesDay, ticketOrderScene, ticketSentencePage
+  ticketOrderActionUsesDay, ticketOrderScene, ticketSentencePage, ticketTransferPage
 } from './ticket-order.js';
 import { walkIndex, streetScene } from './town-walks.js';
 import { districts } from './street-stories.js';
@@ -545,13 +545,13 @@ export function renderCard(player, state, page = 'home', history = [], preview) 
     if (canRevisitTicketOffice(profile)) back.unshift(secondary('ticket-order-inquiry', '回到樣票盤查'));
     components.push(row(...back));
   } else if (inTown && ['ticket-order', 'ticket-order-inquiry', ticketSentencePage, ticketCompensationPage, ticketLedgerPage,
-    ticketHushPage].includes(page)) {
+    ticketHushPage, ticketTransferPage].includes(page)) {
     const scene = ticketOrderScene(profile, day, tariff, page);
     art.scene = 'theater';
     lines.push(...scene.lines);
     const actions = scene.actions.map(([action, label]) => button(action, label));
     for (let index = 0; index < actions.length; index += 2) components.push(row(...actions.slice(index, index + 2)));
-    if (page === ticketSentencePage || page === ticketCompensationPage || page === ticketLedgerPage || page === ticketHushPage) {
+    if ([ticketSentencePage, ticketCompensationPage, ticketLedgerPage, ticketHushPage, ticketTransferPage].includes(page)) {
       components.push(row(secondary('ticket-order-inquiry', '回到樣票盤查')));
     } else if (page === 'ticket-order-inquiry') components.push(row(secondary('ticket-order', '回到樣票委託')));
     else components.push(row(secondary('theater', '回到劇院')));

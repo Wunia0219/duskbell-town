@@ -14,7 +14,7 @@ import { amendPropRoomRegister, confirmPropRoomEntry } from './prop-room.js';
 import { confirmLanternLie, correctLanternReport } from './lantern-report.js';
 import {
   confirmTicketCompensation, confirmTicketSentence, ticketCompensationPage, ticketHushPage, ticketLedgerPage, ticketOfficeRevisitPage,
-  ticketSentencePage
+  ticketSentencePage, ticketTransferPage
 } from './ticket-order.js';
 import { chapters } from './achievements.js';
 import { districts } from './street-stories.js';
@@ -78,6 +78,7 @@ pages.add(ticketCompensationPage);
 pages.add(ticketLedgerPage);
 pages.add(ticketOfficeRevisitPage);
 pages.add(ticketHushPage);
+pages.add(ticketTransferPage);
 pages.add('trail');
 pages.add('shelf');
 pages.add('mirror');
@@ -286,6 +287,7 @@ export async function respond(interaction, appId, { guildId, channelId }, game) 
     if (action === confirmTicketCompensation && !result.receipt) page = ticketCompensationPage;
     if (action.startsWith(`${ticketLedgerPage}-`)) page = ticketLedgerPage;
     if (action.startsWith(`${ticketHushPage}-`) && !result.receipt) page = ticketHushPage;
+    if (action.startsWith(`${ticketTransferPage}-`)) page = ticketTransferPage;
   }
   if (action === 'guild-ledger-read') page = 'guild-ledger';
   if (action === confirmGuildBribe) {
