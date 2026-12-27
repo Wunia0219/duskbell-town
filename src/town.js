@@ -12,7 +12,7 @@ import { confirmHoneyDisguise, correctHoneyRegister } from './honey.js';
 import { confirmGuildBribe, withdrawGuildRequest } from './guild-ledger.js';
 import { amendPropRoomRegister, confirmPropRoomEntry } from './prop-room.js';
 import { confirmLanternLie, correctLanternReport } from './lantern-report.js';
-import { confirmTicketSentence, ticketSentencePage } from './ticket-order.js';
+import { confirmTicketCompensation, confirmTicketSentence, ticketCompensationPage, ticketSentencePage } from './ticket-order.js';
 import { chapters } from './achievements.js';
 import { districts } from './street-stories.js';
 import { streetScene } from './town-walks.js';
@@ -71,6 +71,7 @@ pages.add('cargo-inquiry');
 pages.add('ticket-order');
 pages.add('ticket-order-inquiry');
 pages.add(ticketSentencePage);
+pages.add(ticketCompensationPage);
 pages.add('trail');
 pages.add('shelf');
 pages.add('mirror');
@@ -276,6 +277,7 @@ export async function respond(interaction, appId, { guildId, channelId }, game) 
   if (action.startsWith('ticket-order-')) {
     page = action.startsWith('ticket-order-inquiry-') || action === 'ticket-order-remedy' ? 'ticket-order-inquiry' : 'ticket-order';
     if (action === confirmTicketSentence && !result.receipt) page = ticketSentencePage;
+    if (action === confirmTicketCompensation && !result.receipt) page = ticketCompensationPage;
   }
   if (action === 'guild-ledger-read') page = 'guild-ledger';
   if (action === confirmGuildBribe) {

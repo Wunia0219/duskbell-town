@@ -34,7 +34,9 @@ import { itinerary, visitPage } from './itinerary.js';
 import { achievementPage, chapters } from './achievements.js';
 import { confirmHoneyDisguise, confirmHoneyVerdict, honeyScene } from './honey.js';
 import { canOpenTheaterDelivery, cargoActionUsesDay, theaterDeliveryScene } from './theater-delivery.js';
-import { canOpenTicketOrder, ticketOrderActionUsesDay, ticketOrderScene, ticketSentencePage } from './ticket-order.js';
+import {
+  canOpenTicketOrder, ticketCompensationPage, ticketOrderActionUsesDay, ticketOrderScene, ticketSentencePage
+} from './ticket-order.js';
 import { walkIndex, streetScene } from './town-walks.js';
 import { districts } from './street-stories.js';
 import { encounters, trailScene, encounterBook } from './encounters.js';
@@ -534,14 +536,15 @@ export function renderCard(player, state, page = 'home', history = [], preview) 
     lines.push(...scene.lines);
     if (scene.actions.length) components.push(row(...scene.actions.map(([action, label]) => button(action, label))));
     components.push(row(page === 'cargo-inquiry' ? secondary('cargo', '回到補運') : secondary('honey', '回到劇院貨單')));
-  } else if ((page === 'ticket-order' || page === 'ticket-order-inquiry' || page === ticketSentencePage) && inTown) {
+  } else if (inTown && ['ticket-order', 'ticket-order-inquiry', ticketSentencePage, ticketCompensationPage].includes(page)) {
     const scene = ticketOrderScene(profile, day, tariff, page);
     art.scene = 'theater';
     lines.push(...scene.lines);
     const actions = scene.actions.map(([action, label]) => button(action, label));
     for (let index = 0; index < actions.length; index += 2) components.push(row(...actions.slice(index, index + 2)));
-    if (page === ticketSentencePage) components.push(row(secondary('ticket-order-inquiry', '回到樣票盤查')));
-    else if (page === 'ticket-order-inquiry') components.push(row(secondary('ticket-order', '回到樣票委託')));
+    if (page === ticketSentencePage || page === ticketCompensationPage) {
+      components.push(row(secondary('ticket-order-inquiry', '回到樣票盤查')));
+    } else if (page === 'ticket-order-inquiry') components.push(row(secondary('ticket-order', '回到樣票委託')));
     else components.push(row(secondary('theater', '回到劇院')));
   } else if ((page === 'prop-room' || page === 'prop-room-sneak' || page === 'prop-room-inquiry') && inTown) {
     const scene = propRoomScene(profile, day, tariff, page);

@@ -13,6 +13,9 @@ const acceptances = { 'ticket-order-accept-legal': 'legal', 'ticket-order-accept
 const inquiryPrefix = 'ticket-order-inquiry-';
 export const ticketSentencePage = `${inquiryPrefix}sentence`;
 export const confirmTicketSentence = `${ticketSentencePage}-confirm`;
+export const ticketCompensationPage = `${inquiryPrefix}compensation`;
+export const confirmTicketCompensation = `${ticketCompensationPage}-confirm`;
+const compensationCost = 12;
 const caughtChance = 1 / 3;
 const evidenceDetails = {
   name: '首演樣票密令', incident: '筆密令',
@@ -106,15 +109,25 @@ export function advanceTicketOrder(profile, action, day, tariff, confirmationDay
   const incident = order.seized;
   if (!incident) return { notice: '查無首演樣票的查扣紀錄。' };
   const inquiry = order.inquiry ?? {};
+  const verdict = inquiryVerdict(inquiry, incident);
+  if (action === confirmTicketCompensation) {
+    if (verdict?.outcome !== 'upheld') return { notice: '首演樣票案裁決成立後才可向劇院賠償。' };
+    if (sameIncident(order.compensation, incident)) return { notice: '劇院已收到本案賠償。' };
+    const balance = profile.balance ?? 0;
+    if (balance < compensationCost) return { notice: `現金不足，賠償需一次付清 ${compensationCost} 銀。` };
+    const compensation = { event: incident.event, transferDay: incident.day, day, to: ticketOffice, paid: compensationCost };
+    return change({ ...profile, ...update({ compensation }), balance: balance - compensationCost },
+      '向劇院票房賠償封套及補登費', -compensationCost);
+  }
   if (action === confirmTicketSentence) {
-    if (inquiryVerdict(inquiry, incident)?.outcome !== 'upheld') return { notice: '首演樣票案裁決成立後才可選擇服刑。' };
+    if (verdict?.outcome !== 'upheld') return { notice: '首演樣票案裁決成立後才可選擇服刑。' };
     if (ticketSentence(order)) return { notice: '本案已有服刑紀錄。' };
     if (confirmationDay !== day) return { notice: '確認卡已跨日，請重新核對服刑截止時間。' };
     const sentence = { event: incident.event, transferDay: incident.day, day, endsOn: sentenceEnd(day) };
     return change({ ...profile, ...update({ sentence }) }, '向守衛確認主動服刑');
   }
   if (action === 'ticket-order-remedy') {
-    if (!inquiryVerdict(inquiry, incident)) return { notice: '守衛裁決後才可領回並交還原票。' };
+    if (!verdict) return { notice: '守衛裁決後才可領回並交還原票。' };
     if (sameIncident(order.remedy, incident)) return { notice: '原票已交還劇院票房。' };
     const remedy = { event: incident.event, transferDay: incident.day, day, from: incident.by, to: ticketOffice };
     return change({ ...profile, ...update({ remedy }) }, '把查扣的原票交還劇院票房');
@@ -147,9 +160,26 @@ export function ticketOrderScene(profile, day, tariff, page) {
   }
 
   const incident = order.seized;
+  const verdict = inquiryVerdict(order.inquiry, incident);
   const sentence = ticketSentence(order);
+  const compensation = incident && sameIncident(order.compensation, incident) ? order.compensation : undefined;
+  if (page === ticketCompensationPage) {
+    const lines = ['### 首演樣票案 · 劇院賠償'];
+    if (verdict?.outcome !== 'upheld' || compensation) {
+      lines.push(compensation ? '劇院已收到本案賠償，可回盤查頁查看。' : '首演樣票案裁決成立後才可向劇院賠償。');
+      return { lines, actions };
+    }
+    const balance = profile.balance ?? 0;
+    lines.push(
+      `**賠償金額**　向${ticketOffice}一次付清 ${compensationCost} 銀。目前現金 ${balance} 銀。`,
+      '**用途**　支付更換樣票封套及補登交接紀錄的費用。票房會將收款記入本案。',
+      '**案件處理**　原罰款依裁決記錄，主動服刑與交還樣票可分別辦理，合法活動照常。'
+    );
+    if (balance >= compensationCost) actions.push([confirmTicketCompensation, `確認賠償 · −${compensationCost} 銀`]);
+    else lines.push(`現金還差 ${compensationCost - balance} 銀，可返回盤查頁，備齊後再付。`);
+    return { lines, actions };
+  }
   if (page === ticketSentencePage) {
-    const verdict = inquiryVerdict(order.inquiry, incident);
     const lines = ['### 首演樣票案 · 主動服刑'];
     if (verdict?.outcome !== 'upheld' || sentence) {
       lines.push(sentence ? '本案已有服刑紀錄，可回盤查頁查看。' : '首演樣票案裁決成立後才可選擇服刑。');
@@ -180,6 +210,11 @@ export function ticketOrderScene(profile, day, tariff, page) {
       scene.lines.push(`**${status}**　${sentence.day} 開始，${sentence.endsOn} 05:00（台灣時間）期滿。`);
     } else if (scene.verdict?.outcome === 'upheld') {
       scene.actions.push([ticketSentencePage, '查看主動服刑']);
+    }
+    if (compensation) {
+      scene.lines.push(`**賠償完成 · ${compensation.day}**　${compensation.to}已收 ${compensation.paid} 銀，記入封套及補登費。`);
+    } else if (scene.verdict?.outcome === 'upheld') {
+      scene.actions.push([ticketCompensationPage, '查看劇院賠償']);
     }
     return scene;
   }
