@@ -25,7 +25,12 @@ const ledgerActions = {
 };
 const compensationCost = 12;
 const caughtChance = 1 / 3;
-const witnessSilenceChance = 1 / 2;
+const witnessOutcomes = ['silent', 'lied', 'reported'];
+const witnessResponses = {
+  silent: '當時保持沉默，可以另向值勤守衛查證。',
+  lied: '向守衛留下了對交接經過的陳述。',
+  reported: '主動向守衛告發，證詞已入卷。'
+};
 const evidenceDetails = {
   name: '首演樣票密令', incident: '筆密令',
   leads: {
@@ -57,6 +62,17 @@ const reportedEvidenceDetails = {
   witness: undefined,
   reason: '守衛核對了劇院收票員的告發證詞、扣下的封套和劇院交接簿，確認原票送往未登記的收件人。'
 };
+const disputedEvidenceDetails = {
+  ...evidenceDetails,
+  witness: undefined,
+  disputedWitness: {
+    source: evidenceDetails.witness.source,
+    label: '比對收票員證詞與交接簿',
+    text: '「我看見旅人把劇院封套遞給掮客。交接簿原本登記的收件人就是那位酒館掮客。」',
+    contradiction: '收票員稱交接簿登記的是酒館掮客。查扣封號對上的原簿只登記商會檔案員，兩者不符。'
+  },
+  reason: '守衛排除與交接簿不符的陳述，再核對值勤守衛的證詞和封套，確認原票送往未登記的收件人。'
+};
 
 function secretPay(tariff) {
   return Math.floor(tariff.reward * 176 / 100);
@@ -81,7 +97,10 @@ function ticketWitnessReaction(order) {
 }
 
 function ticketInquiryDetails(order) {
-  return ticketWitnessReaction(order)?.outcome === 'reported' ? reportedEvidenceDetails : evidenceDetails;
+  const outcome = ticketWitnessReaction(order)?.outcome;
+  if (outcome === 'reported') return reportedEvidenceDetails;
+  if (outcome === 'lied') return disputedEvidenceDetails;
+  return evidenceDetails;
 }
 
 export function ticketSentenceBlackMarketNotice(profile, day) {
@@ -147,14 +166,20 @@ export function advanceTicketOrder(profile, action, day, tariff, confirmationDay
     const { recipient, destination } = order;
     if (order.route === 'secret' && order.willBeCaught) {
       const seized = { event: order.event, day, at: destination, by: watch };
-      const reported = random() >= witnessSilenceChance;
+      const outcome = witnessOutcomes[Math.floor(random() * witnessOutcomes.length)];
       const stamp = { event: order.event, transferDay: day, day };
-      const witnessReaction = { ...stamp, source: evidenceDetails.witness.source, at: destination,
-        outcome: reported ? 'reported' : 'silent' };
+      const witnessReaction = { ...stamp, source: evidenceDetails.witness.source, at: destination, outcome };
       const records = { seized, witnessReaction };
-      if (reported) records.inquiry = { testimony: { ...stamp, source: reportedTestimony.source, text: reportedTestimony.text } };
-      const label = reported ? `${watch}查扣樣票，${witnessReaction.source}主動告發` : `${watch}查扣首演樣票`;
-      return change({ ...profile, ...update(records) }, label);
+      if (outcome === 'reported') {
+        records.inquiry = { testimony: { ...stamp, source: reportedTestimony.source, text: reportedTestimony.text } };
+        return change({ ...profile, ...update(records) }, `${watch}查扣樣票，${witnessReaction.source}主動告發`);
+      }
+      if (outcome === 'lied') {
+        const { source, text } = disputedEvidenceDetails.disputedWitness;
+        records.inquiry = { witnessAccount: { ...stamp, source, text } };
+        return change({ ...profile, ...update(records) }, `${watch}查扣樣票，${source}留下陳述`);
+      }
+      return change({ ...profile, ...update(records) }, `${watch}查扣首演樣票`);
     }
     const delivered = { day, at: destination, to: recipient, reward: order.reward };
     return settleCommission({ ...profile, ...update({ delivered }) }, day, `把首演樣票交給${recipient}`, { reward: order.reward });
@@ -295,7 +320,7 @@ export function ticketOrderScene(profile, day, tariff, page) {
       `**合法存檔**　送到${routes.legal.destination}，交給${routes.legal.recipient}。報酬 ${tariff.reward} 銀。`,
       `**黑市密令**　送到${routes.secret.destination}，交給${routes.secret.recipient}。成功報酬 ${secretPay(tariff)} 銀，有三分之一機會被查獲。`,
       `**查獲代價**　樣票會被查扣，本次沒有報酬。證詞與物證齊全才會通緝；可申辯、自首或請在場證人作證。裁決成立才罰裁決日合法報酬的 60%（今日 ${fine} 銀），最多扣現金餘額。裁決後可免費交還原票。`,
-      '樣票遭查扣時，在場的劇院收票員可能保持沉默，也可能向守衛告發。',
+      '樣票遭查扣時，在場的劇院收票員可能保持沉默、主動告發或說謊。',
       '**聲望**　裁決成立時劇院與商會聲望各降 1。交還原票可回補劇院聲望，原票交還且交接簿核對完成後可回補商會聲望。',
       '接案時鎖定報酬。兩條路共用每日 1 次交差額度，交付成功才用掉。未交付的委託可跨日免費放棄。');
     actions.push(['ticket-order-accept-legal', '接受合法存檔'], ['ticket-order-accept-secret', '確認接受黑市密令']);
@@ -342,8 +367,8 @@ export function ticketOrderScene(profile, day, tariff, page) {
   if (incident && page === 'ticket-order-inquiry') {
     const reaction = ticketWitnessReaction(order);
     const whereabouts = `**樣票去向**　${incident.day} 在${incident.at}由${incident.by}查扣。`;
-    const response = reaction?.outcome === 'reported' ? '主動向守衛告發，證詞已入卷。' : '當時保持沉默，可以另向值勤守衛查證。';
-    const opening = reaction ? `${whereabouts}\n**證人反應｜${reaction.source}**　${response}` : whereabouts;
+    const response = witnessResponses[reaction?.outcome];
+    const opening = response ? `${whereabouts}\n**證人反應｜${reaction.source}**　${response}` : whereabouts;
     const scene = inquiryScene(profile, day, tariff, {
       incident, inquiry: order.inquiry ?? {}, details: ticketInquiryDetails(order), prefix: inquiryPrefix, opening
     });

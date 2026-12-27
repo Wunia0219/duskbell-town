@@ -24,12 +24,24 @@ function proofMatches(record, incident, lead) {
   return sameIncident(record, incident) && record.source === lead.source;
 }
 
-function proofsComplete(inquiry, incident, leads) {
-  return ['testimony', 'evidence'].every(step => proofMatches(inquiry[step], incident, leads[step]));
+function hasWitnessAccount(inquiry, incident, details) {
+  return details.disputedWitness && proofMatches(inquiry.witnessAccount, incident, details.disputedWitness);
+}
+
+function witnessComparison(inquiry, incident, details) {
+  const comparison = inquiry.witnessComparison;
+  if (hasWitnessAccount(inquiry, incident, details) && proofMatches(comparison, incident, details.disputedWitness) &&
+      comparison.evidenceSource === details.leads.evidence.source) return comparison;
+}
+
+function proofsComplete(inquiry, incident, details) {
+  return ['testimony', 'evidence'].every(step => proofMatches(inquiry[step], incident, details.leads[step])) &&
+    (!details.disputedWitness || Boolean(witnessComparison(inquiry, incident, details)));
 }
 
 function inquiryHasLead(inquiry, incident, details) {
   return sameIncident(inquiry.rumor, incident) ||
+    hasWitnessAccount(inquiry, incident, details) ||
     (details.testimonyOpensInquiry && proofMatches(inquiry.testimony, incident, details.leads.testimony));
 }
 
@@ -49,7 +61,7 @@ export function assessFine(profile, tariff, upheld) {
 }
 
 export function advanceInquiry(profile, step, day, tariff, confirmationDay, { incident, inquiry, details, update }) {
-  const { name, incident: phrase, leads, defense, surrender, witness } = details;
+  const { name, incident: phrase, leads, defense, surrender, witness, disputedWitness } = details;
   const record = updates => update({ ...inquiry, ...updates });
   const stamp = { day, event: incident.event, transferDay: incident.day };
   if (inquiryVerdict(inquiry, incident)) return { notice: `這${phrase}已裁決，可以重讀案卷。` };
@@ -73,7 +85,7 @@ export function advanceInquiry(profile, step, day, tariff, confirmationDay, { in
       return { notice: surrender ? '書面申辯或自首入卷後，守衛才會裁決。' : '書面申辯入卷後，守衛才會裁決。' };
     }
     if (confirmationDay !== day) return { notice: '裁決確認已跨日。請先核對今天的實扣金額。' };
-    const upheld = proofsComplete(inquiry, incident, leads);
+    const upheld = proofsComplete(inquiry, incident, details);
     const { fine, paid } = assessFine(profile, tariff, upheld);
     const verdict = { ...stamp, outcome: upheld ? 'upheld' : 'insufficient', fine, paid,
       ...(witnessed && { witnessReviewed: witness.source }) };
@@ -82,6 +94,15 @@ export function advanceInquiry(profile, step, day, tariff, confirmationDay, { in
       label, paid > 0 ? -paid : 0);
   }
 
+  if (step === 'compare-witness' && disputedWitness) {
+    if (witnessComparison(inquiry, incident, details)) return { notice: '證詞矛盾已入卷，可以重讀。' };
+    if (!hasWitnessAccount(inquiry, incident, details) || !proofMatches(inquiry.evidence, incident, leads.evidence)) {
+      return { notice: '先查證物證，才能比對同一案的在場證詞。' };
+    }
+    const comparison = { ...stamp, source: disputedWitness.source, evidenceSource: leads.evidence.source,
+      text: disputedWitness.contradiction };
+    return change({ ...profile, ...record({ witnessComparison: comparison }) }, `比對物證，記錄${name}的證詞矛盾`);
+  }
   if (step === 'rumor') {
     if (sameIncident(inquiry.rumor, incident)) return { notice: '傳聞已記進案卷，可以重讀。' };
     const { source, text } = leads.rumor;
@@ -94,7 +115,10 @@ export function advanceInquiry(profile, step, day, tariff, confirmationDay, { in
     return investigate(profile, day, record({ [step]: { ...stamp, source, text } }), `${name}盤查　查證${source}`);
   }
   if (step !== 'check' && step !== 'defense') return null;
-  if (!proofsComplete(inquiry, incident, leads)) return { notice: `同一${phrase}的證詞與物證都要核對齊全，才能發出通緝。` };
+  if (step === 'check' && disputedWitness && !witnessComparison(inquiry, incident, details)) {
+    return { notice: '先比對在場證詞與物證，再請守衛核實。' };
+  }
+  if (!proofsComplete(inquiry, incident, details)) return { notice: `同一${phrase}的證詞與物證都要核對齊全，才能發出通緝。` };
   const wanted = sameIncident(inquiry.warrant, incident);
   if (step === 'check') {
     if (wanted) return { notice: `這${phrase}已有通緝紀錄。` };
@@ -106,11 +130,11 @@ export function advanceInquiry(profile, step, day, tariff, confirmationDay, { in
 }
 
 export function inquiryScene(profile, day, tariff, { incident, inquiry, details, prefix, opening }) {
-  const { name, incident: phrase, leads, defense, surrender, witness, finding, reason } = details;
+  const { name, incident: phrase, leads, defense, surrender, witness, disputedWitness, finding, reason } = details;
   const left = dailyInvestigations - investigationsUsed(profile, day);
   const hasRumor = sameIncident(inquiry.rumor, incident);
   const hasLead = inquiryHasLead(inquiry, incident, details);
-  const ready = proofsComplete(inquiry, incident, leads);
+  const ready = proofsComplete(inquiry, incident, details);
   const wanted = sameIncident(inquiry.warrant, incident);
   const defended = statementFiled(inquiry, incident, 'defense');
   const surrendered = surrender && statementFiled(inquiry, incident, 'surrender');
@@ -118,6 +142,9 @@ export function inquiryScene(profile, day, tariff, { incident, inquiry, details,
   const filed = defended || surrendered || witnessed;
   const canCallWitness = wanted && !witnessed && witness && witness.at === incident.at;
   const verdict = inquiryVerdict(inquiry, incident);
+  const hasAccount = hasWitnessAccount(inquiry, incident, details);
+  const comparison = witnessComparison(inquiry, incident, details);
+  const canCompare = hasAccount && !comparison && !verdict && proofMatches(inquiry.evidence, incident, leads.evidence);
   const lines = [`### ${name}盤查`, opening,
     `今日深入查證剩 ${left}/${dailyInvestigations} 次 · 台灣時間 05:00 恢復。`,
     hasRumor ? `**傳聞｜${inquiry.rumor.source}**　${inquiry.rumor.text}` : '**傳聞**　待打聽。'];
@@ -132,6 +159,9 @@ export function inquiryScene(profile, day, tariff, { incident, inquiry, details,
       if (hasLead && left > 0 && !filed && !verdict) actions.push([`${prefix}${step}`, leads[step].label]);
     }
   }
+  if (hasAccount) lines.push(`**在場證詞｜${inquiry.witnessAccount.source}**　${inquiry.witnessAccount.text}`);
+  if (comparison) lines.push(`**證詞矛盾**　${comparison.text}`);
+  if (canCompare) actions.push([`${prefix}compare-witness`, disputedWitness.label]);
 
   const statements = [];
   if (surrendered) statements.push(`**自首陳述**　${inquiry.surrender.statement}`);
@@ -164,6 +194,8 @@ export function inquiryScene(profile, day, tariff, { incident, inquiry, details,
   } else if (hasLead && ready) {
     lines.push(`證詞與物證齊全。可請守衛核對，指向同一${phrase}才會發出通緝。`);
     actions.push([`${prefix}check`, '請守衛核對證據']);
+  } else if (canCompare) {
+    lines.push('先比對在場證詞與物證，再請守衛核實。');
   } else {
     lines.push(`**盤查 · 待查證**　守衛需要同一${phrase}的證詞和物證。`);
   }

@@ -2818,7 +2818,7 @@ test('ticket witnesses stay silent or report once and a report still needs indep
   now += dayLength;
   for (const player of [reported, silent, lawful, legacy]) assert.ok(act('honey-report', player).receipt);
   now += dayLength;
-  assert.match((await order()).content, /查扣.*收票員可能保持沉默，也可能向守衛告發/);
+  assert.match((await order()).content, /查扣.*收票員可能保持沉默、主動告發或說謊/);
   for (const player of [reported, silent, lawful, legacy]) {
     assert.ok(act(`ticket-order-accept-${player === lawful ? 'legal' : 'secret'}`, player).receipt);
     assert.ok(act('ticket-order-pickup', player).receipt);
@@ -2910,6 +2910,150 @@ test('ticket witnesses stay silent or report once and a report still needs indep
   game = reopen();
   const settled = read();
   for (const [event, original] of [[handoff, handoffReceipt], [evidenceEvent, evidenceReceipt], [warrantEvent, warrantReceipt]]) {
+    assert.equal(receipt(await interact(event)), original);
+  }
+  assert.deepEqual(read(), settled);
+  assert.equal(draws, 6);
+});
+
+test('a ticket witness contradiction needs matching material evidence and is filed only once', async t => {
+  const directory = mkdtempSync(join(tmpdir(), 'duskbell-ticket-witness-contradiction-'));
+  const file = join(directory, 'test.sqlite');
+  const dayLength = 86_400_000;
+  let now = Date.parse('2026-12-27T04:59:59.999+08:00');
+  let draws = 0;
+  const reopen = () => openGame(file, () => now, () => {
+    const roll = [0.1, 0.1, 0.1, 0.8, 0.5, 0.5][draws++];
+    assert.notEqual(roll, undefined, 'only the three secret acceptances and three seizures may draw');
+    return roll;
+  });
+  let game = reopen();
+  t.after(() => {
+    game.close();
+    rmSync(directory, { recursive: true });
+  });
+
+  const traveler = '42';
+  const legacy = '43';
+  const mismatched = '44';
+  const lawful = '45';
+  const players = [traveler, legacy, mismatched, lawful];
+  const deliver = '交付首演樣票';
+  const evidence = '核對樣票封套與交接簿 · 查證 1 次';
+  const guard = '詢問酒館外值勤守衛 · 查證 1 次';
+  const compare = '比對收票員證詞與交接簿';
+  const check = '請守衛核對證據';
+  const compareAction = 'ticket-order-inquiry-compare-witness';
+  const read = (player = traveler) => game.read(player);
+  const act = (action, player = traveler) => game.apply(player, read(player).version, action, read(player).day);
+  const interact = (event = input, player = traveler) => respond({ ...event, user: { id: player } }, app, scope, game);
+  const control = (card, label) => card.components.flatMap(row => row.components).find(item => item.label === label);
+  const click = (card, label) => {
+    const item = control(card, label);
+    assert.ok(item, label);
+    return { ...button, customId: item.custom_id };
+  };
+  const press = (card, label, player = traveler) => interact(click(card, label), player);
+  const order = async (player = traveler) => press(await press(await interact(input, player), '愚者之夜', player),
+    '查看首演樣票委託', player);
+  const inquiry = async (player = traveler) => press(await order(player), '查看樣票盤查', player);
+  const receipt = card => card.content.match(/收據 #\d+/)?.[0];
+
+  for (const player of players) {
+    completeTutorial(game, player);
+    for (const action of ['honey-boat', 'honey-slip']) assert.ok(act(action, player).receipt);
+  }
+  now += dayLength;
+  for (const player of players) assert.ok(act('honey-report', player).receipt);
+  now += dayLength;
+  for (const player of players) {
+    assert.ok(act(`ticket-order-accept-${player === lawful ? 'legal' : 'secret'}`, player).receipt);
+    assert.ok(act('ticket-order-pickup', player).receipt);
+  }
+  assert.equal(act(compareAction).receipt, undefined);
+  assert.equal(read().profile.ticketOrder.witnessReaction, undefined);
+  assert.equal(draws, 3);
+
+  assert.ok(act('ticket-order-deliver', legacy).receipt);
+  const oldReport = read(legacy).profile.ticketOrder;
+  assert.equal(oldReport.witnessReaction.outcome, 'reported');
+  assert.ok(act('ticket-order-deliver', mismatched).receipt);
+  for (const step of ['evidence', 'testimony']) assert.ok(act(`ticket-order-inquiry-${step}`, mismatched).receipt);
+  const beforeComparison = read(mismatched);
+  assert.match(act('ticket-order-inquiry-check', mismatched).notice, /先比對在場證詞與物證/);
+  assert.equal(control(await inquiry(mismatched), check), undefined);
+  assert.deepEqual(read(mismatched), beforeComparison);
+  const unrelatedEvidence = structuredClone(beforeComparison.profile);
+  unrelatedEvidence.ticketOrder.inquiry.evidence.transferDay = '2026-12-01';
+  game.close();
+  const db = new DatabaseSync(file);
+  db.prepare('UPDATE saves SET profile = ? WHERE player = ?').run(JSON.stringify(unrelatedEvidence), mismatched);
+  db.close();
+  now++;
+  game = reopen();
+
+  assert.deepEqual(read(legacy).profile.ticketOrder, oldReport);
+  let oldCard = await inquiry(legacy);
+  assert.match(oldCard.content, /主動向守衛告發/);
+  assert.equal(control(oldCard, compare), undefined);
+  oldCard = await press(oldCard, evidence, legacy);
+  assert.ok(receipt(await press(oldCard, check, legacy)));
+  const wrongIncident = read(mismatched);
+  assert.equal(control(await inquiry(mismatched), compare), undefined);
+  assert.match(act(compareAction, mismatched).notice, /先查證物證/);
+  assert.deepEqual(read(mismatched), wrongIncident);
+  assert.ok(act('ticket-order-deliver', lawful).receipt);
+  assert.equal(read(lawful).profile.ticketOrder.witnessReaction, undefined);
+
+  const handoff = click(await order(), deliver);
+  const handoffReceipt = receipt(await interact(handoff));
+  assert.ok(handoffReceipt);
+  const filed = read().profile.ticketOrder;
+  assert.equal(filed.witnessReaction.outcome, 'lied');
+  assert.deepEqual(Object.keys(filed.inquiry), ['witnessAccount']);
+  assert.match(filed.inquiry.witnessAccount.text, /登記的收件人就是那位酒館掮客/);
+  let card = await inquiry();
+  assert.match(card.content, /在場證詞｜劇院收票員/);
+  assert.doesNotMatch(card.content, /證詞矛盾/);
+  assert.equal(control(card, compare), undefined);
+  assert.match(act(compareAction).notice, /先查證物證/);
+  assert.ok(act('buy-bread').receipt);
+
+  card = await press(await inquiry(), '聽散場傳聞 · 免費');
+  card = await press(card, evidence);
+  const comparison = click(card, compare);
+  assert.equal(await interact(comparison, mismatched), undefined);
+  const before = read();
+  card = await interact(comparison);
+  const comparisonReceipt = receipt(card);
+  assert.ok(comparisonReceipt);
+  assert.match(card.content, /證詞矛盾.*只登記商會檔案員/);
+  assert.equal(control(card, check), undefined);
+  assert.equal(control(card, compare), undefined);
+  assert.match(act('ticket-order-inquiry-check').notice, /證詞與物證都要核對齊全/);
+  const { witnessComparison, ...originalRecords } = read().profile.ticketOrder.inquiry;
+  assert.deepEqual(originalRecords, before.profile.ticketOrder.inquiry);
+  assert.equal(witnessComparison.transferDay, filed.seized.day);
+  assert.equal(witnessComparison.event, filed.seized.event);
+  assert.equal(witnessComparison.evidenceSource, originalRecords.evidence.source);
+  assert.deepEqual(read().profile.investigations, before.profile.investigations);
+  assert.match(act(compareAction).notice, /矛盾已入卷/);
+
+  card = await press(card, guard);
+  assert.equal(read().profile.ticketOrder.inquiry.warrant, undefined);
+  const warrant = click(card, check);
+  card = await interact(warrant);
+  const warrantReceipt = receipt(card);
+  assert.ok(warrantReceipt);
+  assert.match(card.content, /通緝 · 待陳述/);
+  card = await press(card, '提交書面申辯');
+  assert.match((await press(card, '確認守衛裁決 · 實扣 18 銀')).content, /排除與交接簿不符的陳述/);
+
+  game.close();
+  now += dayLength;
+  game = reopen();
+  const settled = read();
+  for (const [event, original] of [[handoff, handoffReceipt], [comparison, comparisonReceipt], [warrant, warrantReceipt]]) {
     assert.equal(receipt(await interact(event)), original);
   }
   assert.deepEqual(read(), settled);
