@@ -30,13 +30,18 @@ function statementFiled(inquiry, incident, step) {
   return sameIncident(inquiry.warrant, incident) && sameIncident(record, incident) && Boolean(record.statement);
 }
 
+function witnessFiled(inquiry, incident, witness) {
+  return witness && witness.at === incident.at && statementFiled(inquiry, incident, 'witness') &&
+    inquiry.witness.source === witness.source && inquiry.witness.at === incident.at;
+}
+
 export function assessFine(profile, tariff, upheld) {
   const fine = upheld ? Math.floor(tariff.reward * 60 / 100) : 0;
   return { fine, paid: Math.min(fine, Math.max(0, profile.balance ?? 0)) };
 }
 
 export function advanceInquiry(profile, step, day, tariff, confirmationDay, { incident, inquiry, details, update }) {
-  const { name, incident: phrase, leads, defense, surrender } = details;
+  const { name, incident: phrase, leads, defense, surrender, witness } = details;
   const record = updates => update({ ...inquiry, ...updates });
   const stamp = { day, event: incident.event, transferDay: incident.day };
   if (inquiryVerdict(inquiry, incident)) return { notice: `這${phrase}已裁決，可以重讀案卷。` };
@@ -45,15 +50,25 @@ export function advanceInquiry(profile, step, day, tariff, confirmationDay, { in
     if (statementFiled(inquiry, incident, 'surrender')) return { notice: '自首陳述已入卷，請等候守衛裁決。' };
     return change({ ...profile, ...record({ surrender: { ...stamp, statement: surrender } }) }, `向守衛自首，記錄${name}的陳述`);
   }
+  if (step === 'witness' && witness) {
+    if (!sameIncident(inquiry.warrant, incident)) return { notice: '守衛發出這筆案件的通緝後，才可請在場證人作證。' };
+    if (witness.at !== incident.at) return { notice: '這名證人未在本案的事發地點目擊交件。' };
+    if (witnessFiled(inquiry, incident, witness)) return { notice: '這名證人的證詞已入卷，請等候守衛裁決。' };
+    const { source, at, statement } = witness;
+    return change({ ...profile, ...record({ witness: { ...stamp, source, at, statement } }) }, `${source}的證詞已入卷`);
+  }
   if (step === 'verdict') {
-    const filed = statementFiled(inquiry, incident, 'defense') || (surrender && statementFiled(inquiry, incident, 'surrender'));
+    const witnessed = witnessFiled(inquiry, incident, witness);
+    const filed = statementFiled(inquiry, incident, 'defense') || (surrender && statementFiled(inquiry, incident, 'surrender')) || witnessed;
     if (!filed) {
+      if (witness) return { notice: '書面申辯、自首或證人證詞入卷後，守衛才會裁決。' };
       return { notice: surrender ? '書面申辯或自首入卷後，守衛才會裁決。' : '書面申辯入卷後，守衛才會裁決。' };
     }
     if (confirmationDay !== day) return { notice: '裁決確認已跨日。請先核對今天的實扣金額。' };
     const upheld = proofsComplete(inquiry, incident, leads);
     const { fine, paid } = assessFine(profile, tariff, upheld);
-    const verdict = { ...stamp, outcome: upheld ? 'upheld' : 'insufficient', fine, paid };
+    const verdict = { ...stamp, outcome: upheld ? 'upheld' : 'insufficient', fine, paid,
+      ...(witnessed && { witnessReviewed: witness.source }) };
     const label = upheld ? `${name}裁決成立，罰款 ${fine} 銀，實扣 ${paid} 銀` : `${name}裁決證據不足，解除通緝`;
     return change({ ...profile, ...record({ verdict }), ...(paid > 0 && { balance: profile.balance - paid }) },
       label, paid > 0 ? -paid : 0);
@@ -83,14 +98,16 @@ export function advanceInquiry(profile, step, day, tariff, confirmationDay, { in
 }
 
 export function inquiryScene(profile, day, tariff, { incident, inquiry, details, prefix, opening }) {
-  const { name, incident: phrase, leads, defense, surrender, finding, reason } = details;
+  const { name, incident: phrase, leads, defense, surrender, witness, finding, reason } = details;
   const left = dailyInvestigations - investigationsUsed(profile, day);
   const hasRumor = sameIncident(inquiry.rumor, incident);
   const ready = proofsComplete(inquiry, incident, leads);
   const wanted = sameIncident(inquiry.warrant, incident);
   const defended = statementFiled(inquiry, incident, 'defense');
   const surrendered = surrender && statementFiled(inquiry, incident, 'surrender');
-  const filed = defended || surrendered;
+  const witnessed = witnessFiled(inquiry, incident, witness);
+  const filed = defended || surrendered || witnessed;
+  const canCallWitness = wanted && !witnessed && witness && witness.at === incident.at;
   const verdict = inquiryVerdict(inquiry, incident);
   const lines = [`### ${name}盤查`, opening,
     `今日深入查證剩 ${left}/${dailyInvestigations} 次 · 台灣時間 05:00 恢復。`,
@@ -110,8 +127,13 @@ export function inquiryScene(profile, day, tariff, { incident, inquiry, details,
   const statements = [];
   if (surrendered) statements.push(`**自首陳述**　${inquiry.surrender.statement}`);
   if (defended) statements.push(`**申辯**　${inquiry.defense.statement}`);
+  if (witnessed) statements.push(`**在場證詞｜${inquiry.witness.source}**　${inquiry.witness.statement}`);
   if (verdict) {
     lines.push(...statements);
+    if (witness && verdict.witnessReviewed === witness.source) {
+      const review = verdict.outcome === 'upheld' ? witness.finding : '守衛核對了在場證詞，原案的證詞與物證仍未能相互印證。';
+      lines.push(`**證人查核**　${review}`);
+    }
     if (verdict.outcome === 'upheld') {
       lines.push(`**裁決 · ${finding}**　${reason}`, `罰款 ${verdict.fine} 銀，實扣 ${verdict.paid} 銀。通緝解除。`);
     } else {
@@ -119,8 +141,9 @@ export function inquiryScene(profile, day, tariff, { incident, inquiry, details,
     }
   } else if (filed) {
     const { fine, paid } = assessFine(profile, tariff, ready);
-    const status = surrendered ? (defended ? '自首與申辯已入卷' : '自首已入卷') : '申辯已入卷';
-    lines.push(`**通緝 · ${status}**　等候裁決。`, ...statements,
+    const filings = [surrendered && '自首', defended && '申辯', witnessed && '證人證詞'].filter(Boolean);
+    const summary = filings.length > 1 ? `${filings.slice(0, -1).join('、')}與${filings.at(-1)}` : filings[0];
+    lines.push(`**通緝 · ${summary}已入卷**　等候裁決。`, ...statements,
       ready ? `案情成立時，罰款為當日合法報酬的 60%（${fine} 銀）。依目前現金，實扣 ${paid} 銀。` :
         `證詞與物證未能對上這${phrase}。裁決證據不足時，實扣 0 銀。`);
     actions.push([`${prefix}verdict`, `確認守衛裁決 · 實扣 ${paid} 銀`]);
@@ -138,6 +161,10 @@ export function inquiryScene(profile, day, tariff, { incident, inquiry, details,
   if (wanted && !verdict) {
     if (ready && !defended) actions.push([`${prefix}defense`, '提交書面申辯']);
     if (surrender && !surrendered) actions.push([`${prefix}surrender`, '向守衛自首']);
+    if (canCallWitness) {
+      lines.push(`${witness.source}當時在${witness.at}，可以請對方到守衛面前作證。證詞入卷不扣款。`);
+      actions.push([`${prefix}witness`, `請${witness.source}作證`]);
+    }
   }
   return { lines, actions, verdict };
 }

@@ -538,7 +538,8 @@ export function renderCard(player, state, page = 'home', history = [], preview) 
     const scene = ticketOrderScene(profile, day, tariff, page);
     art.scene = 'theater';
     lines.push(...scene.lines);
-    if (scene.actions.length) components.push(row(...scene.actions.map(([action, label]) => button(action, label))));
+    const actions = scene.actions.map(([action, label]) => button(action, label));
+    for (let index = 0; index < actions.length; index += 2) components.push(row(...actions.slice(index, index + 2)));
     components.push(row(page === 'ticket-order-inquiry'
       ? secondary('ticket-order', '回到樣票委託') : secondary('theater', '回到劇院')));
   } else if ((page === 'prop-room' || page === 'prop-room-sneak' || page === 'prop-room-inquiry') && inTown) {
