@@ -15,6 +15,13 @@ export const ticketSentencePage = `${inquiryPrefix}sentence`;
 export const confirmTicketSentence = `${ticketSentencePage}-confirm`;
 export const ticketCompensationPage = `${inquiryPrefix}compensation`;
 export const confirmTicketCompensation = `${ticketCompensationPage}-confirm`;
+export const ticketLedgerPage = `${inquiryPrefix}ledger`;
+const ledgerActions = {
+  accept: `${ticketLedgerPage}-accept`,
+  confirmRecipient: `${ticketLedgerPage}-recipient-legal`,
+  mistakeRecipient: `${ticketLedgerPage}-recipient-secret`,
+  submit: `${ticketLedgerPage}-submit`
+};
 const compensationCost = 12;
 const caughtChance = 1 / 3;
 const evidenceDetails = {
@@ -49,6 +56,10 @@ function sentenceEnd(day) {
 
 function ticketSentence(order) {
   if (order?.seized && sameIncident(order.sentence, order.seized)) return order.sentence;
+}
+
+function ticketLedgerReview(order) {
+  if (order.seized && sameIncident(order.ledgerReview, order.seized)) return order.ledgerReview;
 }
 
 export function ticketSentenceBlackMarketNotice(profile, day) {
@@ -110,6 +121,27 @@ export function advanceTicketOrder(profile, action, day, tariff, confirmationDay
   if (!incident) return { notice: '查無首演樣票的查扣紀錄。' };
   const inquiry = order.inquiry ?? {};
   const verdict = inquiryVerdict(inquiry, incident);
+  if (Object.values(ledgerActions).includes(action)) {
+    if (!verdict) return { notice: '守衛裁決後才可協助劇院核對交接簿。' };
+    const review = ticketLedgerReview(order);
+    if (review?.completedDay) return { notice: '劇院已收下本案的交接簿核對紀錄。' };
+    const saveReview = (ledgerReview, label) => change({ ...profile, ...update({ ledgerReview }) }, label);
+    if (action === ledgerActions.accept) {
+      if (review) return { notice: '已接下核對交接簿的任務，可以繼續。' };
+      return saveReview({ event: incident.event, transferDay: incident.day, acceptedDay: day }, '接下劇院交接簿核對');
+    }
+    if (!review) return { notice: '請先接下劇院交接簿核對任務。' };
+    if (action === ledgerActions.submit) {
+      if (!review.checked) return { notice: '請先比對原登記收件人與守衛的查扣紀錄。' };
+      return saveReview({ ...review, completedDay: day, filedAt: ticketOffice }, '向劇院票房提交交接簿核對紀錄');
+    }
+    if (review.checked) return { notice: '已核對原登記與查扣紀錄，可交給劇院票房。' };
+    if (action === ledgerActions.mistakeRecipient) {
+      return { notice: '掮客是實際交件對象。請回頭核對劇院交接簿上的原登記收件人。' };
+    }
+    const checked = { day, registeredRecipient: routes.legal.recipient, seizedAt: incident.at, seizedBy: incident.by };
+    return saveReview({ ...review, checked }, '核對原登記收件人與守衛的查扣紀錄');
+  }
   if (action === confirmTicketCompensation) {
     if (verdict?.outcome !== 'upheld') return { notice: '首演樣票案裁決成立後才可向劇院賠償。' };
     if (sameIncident(order.compensation, incident)) return { notice: '劇院已收到本案賠償。' };
@@ -140,6 +172,35 @@ export function advanceTicketOrder(profile, action, day, tariff, confirmationDay
   return null;
 }
 
+function ticketLedgerScene(order, verdict, review) {
+  const lines = ['### 首演樣票案 · 核對交接簿'];
+  const actions = [];
+  if (!verdict) {
+    lines.push('守衛裁決後才可協助劇院核對交接簿。');
+  } else if (!review) {
+    lines.push(
+      '**任務內容**　到劇院票房核對原登記收件人與守衛查扣紀錄，再把核對結果交給票房。',
+      '**完成後**　票房會補記樣票的原登記與查扣去向，並把完成紀錄留在案卷。任務免費，無銀幣或經驗報酬，不占每日交差或查證額度。',
+      '罰款依原裁決記錄，賠償、主動服刑與交還樣票可分別辦理，合法活動照常。'
+    );
+    actions.push([ledgerActions.accept, '接受交接簿核對任務']);
+  } else if (!review.checked) {
+    lines.push('劇院交接簿寫著「首演樣票一張，送商會存檔」。酒館是實際交件地點。哪位是原登記收件人？',
+      `守衛查扣紀錄記著 ${order.seized.day} 於${order.seized.at}扣下原票，經手人是${order.seized.by}。`);
+    actions.push([ledgerActions.confirmRecipient, routes.legal.recipient], [ledgerActions.mistakeRecipient, routes.secret.recipient]);
+  } else {
+    const { registeredRecipient, seizedAt, seizedBy } = review.checked;
+    lines.push(`**原登記收件人**　${registeredRecipient}`,
+      `**查扣去向**　${review.transferDay} 於${seizedAt}由${seizedBy}查扣。`);
+    if (review.completedDay) {
+      lines.push(`**核對完成 · ${review.completedDay}**　${review.filedAt}已將核對紀錄補入交接簿。`);
+    } else {
+      actions.push([ledgerActions.submit, '把核對紀錄交給票房']);
+    }
+  }
+  return { lines, actions };
+}
+
 export function ticketOrderScene(profile, day, tariff, page) {
   const order = profile.ticketOrder;
   const lines = ['### 首演樣票委託'];
@@ -163,6 +224,8 @@ export function ticketOrderScene(profile, day, tariff, page) {
   const verdict = inquiryVerdict(order.inquiry, incident);
   const sentence = ticketSentence(order);
   const compensation = incident && sameIncident(order.compensation, incident) ? order.compensation : undefined;
+  const ledgerReview = ticketLedgerReview(order);
+  if (page === ticketLedgerPage) return ticketLedgerScene(order, verdict, ledgerReview);
   if (page === ticketCompensationPage) {
     const lines = ['### 首演樣票案 · 劇院賠償'];
     if (verdict?.outcome !== 'upheld' || compensation) {
@@ -215,6 +278,11 @@ export function ticketOrderScene(profile, day, tariff, page) {
       scene.lines.push(`**賠償完成 · ${compensation.day}**　${compensation.to}已收 ${compensation.paid} 銀，記入封套及補登費。`);
     } else if (scene.verdict?.outcome === 'upheld') {
       scene.actions.push([ticketCompensationPage, '查看劇院賠償']);
+    }
+    if (ledgerReview?.completedDay) {
+      scene.lines.push(`**交接簿已核對 · ${ledgerReview.completedDay}**　${ledgerReview.filedAt}已補記原登記收件人與查扣去向。`);
+    } else if (scene.verdict) {
+      scene.actions.push([ticketLedgerPage, ledgerReview ? '續辦交接簿核對' : '查看交接簿補救任務']);
     }
     return scene;
   }
