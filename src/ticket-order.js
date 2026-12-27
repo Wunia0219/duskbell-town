@@ -1,0 +1,147 @@
+import { activeExpedition, change, commissionAvailable, settleCommission } from './first-night.js';
+import { advanceInquiry, assessFine, inquiryScene, inquiryVerdict, sameIncident } from './inquiry.js';
+
+const item = '首演樣票';
+const ticketOffice = '劇院票房';
+const watch = '酒館外值勤守衛';
+const event = 'theater-first-night-ticket';
+const routes = {
+  legal: { recipient: '商會檔案員', destination: '商會櫃檯' },
+  secret: { recipient: '酒館掮客', destination: '酒館交件處' }
+};
+const acceptances = { 'ticket-order-accept-legal': 'legal', 'ticket-order-accept-secret': 'secret' };
+const inquiryPrefix = 'ticket-order-inquiry-';
+const caughtChance = 1 / 3;
+const evidenceDetails = {
+  name: '首演樣票密令', incident: '筆密令',
+  leads: {
+    rumor: { source: '等候散場的觀眾', label: '聽散場傳聞 · 免費',
+      text: '有人看見守衛在酒館外收走一個票封。沒有人確定票封裡是什麼。' },
+    testimony: { source: watch, label: '詢問酒館外值勤守衛 · 查證 1 次',
+      text: '「我在酒館交件處看見這位旅人把劇院的封套遞給掮客，於是扣下封套並登記封號。」' },
+    evidence: { source: '樣票封套與交接簿', label: '核對樣票封套與交接簿 · 查證 1 次',
+      text: '查扣登記的封號與劇院交接簿相同。簿上記明封內是首演樣票，唯一的登記收件人是商會檔案員。' }
+  },
+  defense: '請核對票封與原始交接簿。我沒打開封套，願把原票交還劇院。',
+  finding: '擅改樣票去向成立', reason: '守衛核對了酒館交件證詞、扣下的封套和劇院交接簿，確認原票送往未登記的收件人。'
+};
+
+function secretPay(tariff) {
+  return Math.floor(tariff.reward * 176 / 100);
+}
+
+export function canOpenTicketOrder(profile) {
+  return Boolean(profile?.ticketOrder || profile?.honey?.closed);
+}
+
+export function ticketOrderActionUsesDay(action) {
+  return Object.hasOwn(acceptances, action) || action === 'ticket-order-deliver' || action === `${inquiryPrefix}verdict`;
+}
+
+export function advanceTicketOrder(profile, action, day, tariff, confirmationDay, random = Math.random) {
+  if (profile?.stage !== 'complete' || activeExpedition(profile)) return null;
+  if (!canOpenTicketOrder(profile)) return { notice: '劇院貨單結案後，票房才會開放首演樣票委託。' };
+  const order = profile.ticketOrder;
+  if (Object.hasOwn(acceptances, action)) {
+    if (order && !order.withdrawn) return { notice: '首演樣票已有委託紀錄，請查看原委託。' };
+    if (confirmationDay !== day) return { notice: '接案卡已跨日，請重新核對報酬與代價。' };
+    const route = acceptances[action];
+    const secret = route === 'secret';
+    const ticketOrder = { event, item, day, route, ...routes[route], reward: secret ? secretPay(tariff) : tariff.reward,
+      ...(secret && { willBeCaught: random() < caughtChance }) };
+    return change({ ...profile, ticketOrder }, secret ? '接下首演樣票密令' : '接下首演樣票存檔委託');
+  }
+
+  if (!order || order.withdrawn) return { notice: '請先選擇首演樣票的委託路線。' };
+  const update = extra => ({ ticketOrder: { ...order, ...extra } });
+  if (action === 'ticket-order-pickup' || action === 'ticket-order-deliver' || action === 'ticket-order-withdraw') {
+    if (order.delivered || order.seized) return { notice: '首演樣票已有交付或查扣紀錄。' };
+    if (action === 'ticket-order-withdraw') {
+      if (order.day === day) return { notice: '跨日後可免費放棄尚未交付的樣票委託。' };
+      const withdrawn = { day, ...(order.pickup && { returnedTo: ticketOffice }) };
+      return change({ ...profile, ...update({ withdrawn }) }, order.pickup ? '交還樣票並放棄委託' : '放棄樣票委託');
+    }
+    if (action === 'ticket-order-pickup') {
+      if (order.pickup) return { notice: '首演樣票已在票房領取。' };
+      return change({ ...profile, ...update({ pickup: { day, from: ticketOffice } }) }, '在劇院票房領取首演樣票');
+    }
+    if (!order.pickup) return { notice: '請先在劇院票房領取首演樣票。' };
+    if (confirmationDay !== day) return { notice: '交付卡已跨日，請重新核對當日交差額度。' };
+    if (!commissionAvailable(profile, day)) return { notice: '今日交差額度已用完，樣票會留待下次交付。' };
+    const { recipient, destination } = order;
+    if (order.willBeCaught) {
+      const seized = { event: order.event, day, at: destination, by: watch };
+      return change({ ...profile, ...update({ seized }) }, `${watch}查扣首演樣票`);
+    }
+    const delivered = { day, at: destination, to: recipient, reward: order.reward };
+    return settleCommission({ ...profile, ...update({ delivered }) }, day, `把首演樣票交給${recipient}`, { reward: order.reward });
+  }
+
+  const incident = order.seized;
+  if (!incident) return { notice: '查無首演樣票的查扣紀錄。' };
+  const inquiry = order.inquiry ?? {};
+  if (action === 'ticket-order-remedy') {
+    if (!inquiryVerdict(inquiry, incident)) return { notice: '守衛裁決後才可領回並交還原票。' };
+    if (sameIncident(order.remedy, incident)) return { notice: '原票已交還劇院票房。' };
+    const remedy = { event: incident.event, transferDay: incident.day, day, from: incident.by, to: ticketOffice };
+    return change({ ...profile, ...update({ remedy }) }, '把查扣的原票交還劇院票房');
+  }
+  if (action.startsWith(inquiryPrefix)) {
+    return advanceInquiry(profile, action.slice(inquiryPrefix.length), day, tariff, confirmationDay, {
+      incident, inquiry, details: evidenceDetails, update: next => update({ inquiry: next })
+    });
+  }
+  return null;
+}
+
+export function ticketOrderScene(profile, day, tariff, page) {
+  const order = profile.ticketOrder;
+  const lines = ['### 首演樣票委託'];
+  const actions = [];
+  if (!canOpenTicketOrder(profile)) {
+    return { lines: [...lines, '先完成劇院貨單案，票房才會開放存檔委託。'], actions };
+  }
+  if (!order || order.withdrawn) {
+    const { fine } = assessFine(profile, tariff, true);
+    if (order?.withdrawn) lines.push('上次委託已免費放棄。樣票由劇院票房保管。');
+    lines.push(`**目標**　在${ticketOffice}領取封存的${item}，交給選定的收件人。`,
+      `**合法存檔**　送到${routes.legal.destination}，交給${routes.legal.recipient}。報酬 ${tariff.reward} 銀。`,
+      `**黑市密令**　送到${routes.secret.destination}，交給${routes.secret.recipient}。成功報酬 ${secretPay(tariff)} 銀，有三分之一機會被查獲。`,
+      `**查獲代價**　樣票會被查扣，本次沒有報酬。證詞與物證齊全才會通緝；申辯後裁決成立才罰裁決日合法報酬的 60%（今日 ${fine} 銀），最多扣現金餘額。裁決後可免費交還原票。`,
+      '接案時鎖定報酬。兩條路共用每日 1 次交差額度，交付成功才用掉。未交付的委託可跨日免費放棄。');
+    actions.push(['ticket-order-accept-legal', '接受合法存檔'], ['ticket-order-accept-secret', '確認接受黑市密令']);
+    return { lines, actions };
+  }
+
+  const incident = order.seized;
+  if (incident && page === 'ticket-order-inquiry') {
+    const opening = `**樣票去向**　${incident.day} 在${incident.at}由${incident.by}查扣。`;
+    const scene = inquiryScene(profile, day, tariff, {
+      incident, inquiry: order.inquiry ?? {}, details: evidenceDetails, prefix: inquiryPrefix, opening
+    });
+    if (scene.verdict && sameIncident(order.remedy, incident)) {
+      scene.lines.push(`**補救完成 · ${order.remedy.day}**　原票已交還${order.remedy.to}。`);
+    } else if (scene.verdict) {
+      scene.lines.push('原票可免費交還劇院票房。這趟密令已無報酬。');
+      scene.actions.push(['ticket-order-remedy', '交還劇院樣票']);
+    }
+    return scene;
+  }
+
+  const { recipient, destination } = order;
+  lines.push(`**${order.route === 'legal' ? '合法存檔' : '黑市密令'} · ${order.day}**　交付地點為${destination}，收件人是${recipient}。`);
+  if (order.delivered) {
+    lines.push(`**交付完成 · ${order.delivered.day}**　已領 ${order.delivered.reward} 銀。`);
+  } else if (incident) {
+    lines.push(sameIncident(order.remedy, incident) ? `原票已交還${order.remedy.to}。` :
+      `原票已由${incident.by}查扣，這趟沒有報酬。`);
+    actions.push(['ticket-order-inquiry', '查看樣票盤查']);
+  } else {
+    lines.push(`成功交付可領接案時約定的 ${order.reward} 銀。`);
+    if (!order.pickup) actions.push(['ticket-order-pickup', '在劇院票房領取樣票']);
+    else if (commissionAvailable(profile, day)) actions.push(['ticket-order-deliver', '交付首演樣票']);
+    else lines.push('今日交差額度已用完。樣票會保留，台灣時間 05:00 後可接續交付。');
+    if (order.day !== day) actions.push(['ticket-order-withdraw', '免費放棄委託']);
+  }
+  return { lines, actions };
+}

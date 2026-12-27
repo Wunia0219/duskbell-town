@@ -67,6 +67,8 @@ pages.add('honey-disguise');
 pages.add('honey-inquiry');
 pages.add('cargo');
 pages.add('cargo-inquiry');
+pages.add('ticket-order');
+pages.add('ticket-order-inquiry');
 pages.add('trail');
 pages.add('shelf');
 pages.add('mirror');
@@ -193,6 +195,7 @@ export async function respond(interaction, appId, { guildId, channelId }, game) 
       !action?.startsWith('story-') && !action?.startsWith('pet-') && !action?.startsWith('show-') &&
       !action?.startsWith('build-') && !action?.startsWith('note-') && !action?.startsWith('honey-') && !action?.startsWith('cargo-') &&
       !action?.startsWith('guild-') && !action?.startsWith('prop-room-') && !action?.startsWith('lantern-report-') &&
+      !action?.startsWith('ticket-order-') &&
       !/^title-[a-z]+-off$/.test(action) &&
       !/^house-upgrade-[2-5]$/.test(action)) return;
   } else if (interaction.isStringSelectMenu() && /^entries-[a-z]+$/.test(action)) {
@@ -268,6 +271,9 @@ export async function respond(interaction, appId, { guildId, channelId }, game) 
   if (action.startsWith('honey-inquiry-') || action === correctHoneyRegister) page = 'honey-inquiry';
   if (action === confirmHoneyDisguise) page = result.receipt ? 'honey-inquiry' : 'honey-disguise';
   if (action.startsWith('cargo-')) page = action.startsWith('cargo-inquiry-') || action === 'cargo-remedy' ? 'cargo-inquiry' : 'cargo';
+  if (action.startsWith('ticket-order-')) {
+    page = action.startsWith('ticket-order-inquiry-') || action === 'ticket-order-remedy' ? 'ticket-order-inquiry' : 'ticket-order';
+  }
   if (action === 'guild-ledger-read') page = 'guild-ledger';
   if (action === confirmGuildBribe) {
     page = 'guild-bribe';

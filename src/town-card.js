@@ -34,6 +34,7 @@ import { itinerary, visitPage } from './itinerary.js';
 import { achievementPage, chapters } from './achievements.js';
 import { confirmHoneyDisguise, confirmHoneyVerdict, honeyScene } from './honey.js';
 import { canOpenTheaterDelivery, cargoActionUsesDay, theaterDeliveryScene } from './theater-delivery.js';
+import { canOpenTicketOrder, ticketOrderActionUsesDay, ticketOrderScene } from './ticket-order.js';
 import { walkIndex, streetScene } from './town-walks.js';
 import { districts } from './street-stories.js';
 import { encounters, trailScene, encounterBook } from './encounters.js';
@@ -270,7 +271,8 @@ function journal(profile, page) {
 export function actionUsesDay(action) {
   return isMarketSale(action) || isPetTalk(action) || action === confirmBlackMarket || action === confirmPurseTheft ||
     action === confirmSealVerdict || action === confirmHoneyDisguise || action === confirmHoneyVerdict ||
-    cargoActionUsesDay(action) || guildLedgerActionUsesDay(action) || propRoomActionUsesDay(action) || lanternReportActionUsesDay(action) ||
+    cargoActionUsesDay(action) || ticketOrderActionUsesDay(action) || guildLedgerActionUsesDay(action) ||
+    propRoomActionUsesDay(action) || lanternReportActionUsesDay(action) ||
     action.startsWith('show-') || action.startsWith('heart-enter');
 }
 
@@ -520,6 +522,7 @@ export function renderCard(player, state, page = 'home', history = [], preview) 
       components.push(row(...links));
       const back = [secondary('residents', '居民與案件'), secondary('home', '回到城鎮')];
       if (canOpenPropRoom(profile)) back.unshift(secondary('prop-room', '查看劇院道具庫'));
+      if (canOpenTicketOrder(profile)) back.unshift(secondary('ticket-order', '查看首演樣票委託'));
       components.push(row(...back));
     } else {
       if (scene.actions.length) components.push(row(...scene.actions.map(([action, label]) => button(action, label))));
@@ -531,6 +534,13 @@ export function renderCard(player, state, page = 'home', history = [], preview) 
     lines.push(...scene.lines);
     if (scene.actions.length) components.push(row(...scene.actions.map(([action, label]) => button(action, label))));
     components.push(row(page === 'cargo-inquiry' ? secondary('cargo', '回到補運') : secondary('honey', '回到劇院貨單')));
+  } else if ((page === 'ticket-order' || page === 'ticket-order-inquiry') && inTown) {
+    const scene = ticketOrderScene(profile, day, tariff, page);
+    art.scene = 'theater';
+    lines.push(...scene.lines);
+    if (scene.actions.length) components.push(row(...scene.actions.map(([action, label]) => button(action, label))));
+    components.push(row(page === 'ticket-order-inquiry'
+      ? secondary('ticket-order', '回到樣票委託') : secondary('theater', '回到劇院')));
   } else if ((page === 'prop-room' || page === 'prop-room-sneak' || page === 'prop-room-inquiry') && inTown) {
     const scene = propRoomScene(profile, day, tariff, page);
     art.scene = 'theater';
@@ -587,6 +597,7 @@ export function renderCard(player, state, page = 'home', history = [], preview) 
     const back = [secondary('home', '回到城鎮')];
     if (scene.reading) back.unshift(secondary('theater', '今日節目單'));
     if (page === 'theater' && canOpenPropRoom(profile)) back.unshift(secondary('prop-room', '查看劇院道具庫'));
+    if (page === 'theater' && canOpenTicketOrder(profile)) back.unshift(secondary('ticket-order', '查看首演樣票委託'));
     components.push(row(...back));
   } else if (inTown && page.startsWith('chronicle-') && Object.hasOwn(encounters, page.split('-')[1])) {
     const [, key, id] = page.split('-');

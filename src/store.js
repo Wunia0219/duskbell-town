@@ -13,6 +13,7 @@ import { successfulExpeditions, switchWish } from './relics.js';
 import { wearTitle } from './achievements.js';
 import { advanceHoney } from './honey.js';
 import { advanceTheaterDelivery } from './theater-delivery.js';
+import { advanceTicketOrder } from './ticket-order.js';
 import { advanceGuildLedger } from './guild-ledger.js';
 import { advancePropRoom } from './prop-room.js';
 import { advanceLanternReport } from './lantern-report.js';
@@ -33,6 +34,7 @@ function advanceGame({ profile, day, quote, tariff }, action, value, random, boa
   if (action.startsWith('title-')) return wearTitle(profile, action);
   if (action.startsWith('honey-')) return advanceHoney(profile, action, day, tariff, value);
   if (action.startsWith('cargo-')) return advanceTheaterDelivery(profile, action, day, tariff, value, random);
+  if (action.startsWith('ticket-order-')) return advanceTicketOrder(profile, action, day, tariff, value, random);
   if (action.startsWith('guild-')) return advanceGuildLedger(profile, action, day, tariff, value, random);
   if (action.startsWith('prop-room-')) return advancePropRoom(profile, action, day, tariff, value, random);
   if (action.startsWith('lantern-report-')) return advanceLanternReport(profile, action, day, tariff, value, random);
