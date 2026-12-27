@@ -20,9 +20,17 @@ export function inquiryVerdict(inquiry, incident) {
   if (incident && sameIncident(inquiry?.verdict, incident)) return inquiry.verdict;
 }
 
+function proofMatches(record, incident, lead) {
+  return sameIncident(record, incident) && record.source === lead.source;
+}
+
 function proofsComplete(inquiry, incident, leads) {
-  return ['testimony', 'evidence'].every(step =>
-    sameIncident(inquiry[step], incident) && inquiry[step].source === leads[step].source);
+  return ['testimony', 'evidence'].every(step => proofMatches(inquiry[step], incident, leads[step]));
+}
+
+function inquiryHasLead(inquiry, incident, details) {
+  return sameIncident(inquiry.rumor, incident) ||
+    (details.testimonyOpensInquiry && proofMatches(inquiry.testimony, incident, details.leads.testimony));
 }
 
 function statementFiled(inquiry, incident, step) {
@@ -79,7 +87,7 @@ export function advanceInquiry(profile, step, day, tariff, confirmationDay, { in
     const { source, text } = leads.rumor;
     return change({ ...profile, ...record({ rumor: { ...stamp, source, text } }) }, `記下${name}的傳聞`);
   }
-  if (!sameIncident(inquiry.rumor, incident)) return { notice: `先打聽傳聞，再追查這${phrase}。` };
+  if (!inquiryHasLead(inquiry, incident, details)) return { notice: `先打聽傳聞，再追查這${phrase}。` };
   if (step === 'testimony' || step === 'evidence') {
     const { source, text } = leads[step];
     if (sameIncident(inquiry[step], incident)) return { notice: `已查證${source}，可以重讀。` };
@@ -101,6 +109,7 @@ export function inquiryScene(profile, day, tariff, { incident, inquiry, details,
   const { name, incident: phrase, leads, defense, surrender, witness, finding, reason } = details;
   const left = dailyInvestigations - investigationsUsed(profile, day);
   const hasRumor = sameIncident(inquiry.rumor, incident);
+  const hasLead = inquiryHasLead(inquiry, incident, details);
   const ready = proofsComplete(inquiry, incident, leads);
   const wanted = sameIncident(inquiry.warrant, incident);
   const defended = statementFiled(inquiry, incident, 'defense');
@@ -120,7 +129,7 @@ export function inquiryScene(profile, day, tariff, { incident, inquiry, details,
     if (sameIncident(fact, incident)) lines.push(`**${category}｜${fact.source}**　${fact.text}`);
     else {
       lines.push(`**${category}**　待查證。`);
-      if (hasRumor && left > 0 && !filed && !verdict) actions.push([`${prefix}${step}`, leads[step].label]);
+      if (hasLead && left > 0 && !filed && !verdict) actions.push([`${prefix}${step}`, leads[step].label]);
     }
   }
 
@@ -152,7 +161,7 @@ export function inquiryScene(profile, day, tariff, { incident, inquiry, details,
     if (ready) lines.push(`**書面申辯**　${defense}`);
   } else if (wanted && ready) {
     lines.push('**通緝 · 待申辯**　守衛核對了證詞與物證。申辯前不扣款。', `**書面申辯**　${defense}`);
-  } else if (hasRumor && ready) {
+  } else if (hasLead && ready) {
     lines.push(`證詞與物證齊全。可請守衛核對，指向同一${phrase}才會發出通緝。`);
     actions.push([`${prefix}check`, '請守衛核對證據']);
   } else {

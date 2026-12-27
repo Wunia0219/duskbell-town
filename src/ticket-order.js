@@ -25,6 +25,7 @@ const ledgerActions = {
 };
 const compensationCost = 12;
 const caughtChance = 1 / 3;
+const witnessSilenceChance = 1 / 2;
 const evidenceDetails = {
   name: '首演樣票密令', incident: '筆密令',
   leads: {
@@ -44,6 +45,18 @@ const evidenceDetails = {
   },
   finding: '擅改樣票去向成立', reason: '守衛核對了酒館交件證詞、扣下的封套和劇院交接簿，確認原票送往未登記的收件人。'
 };
+const reportedTestimony = {
+  source: evidenceDetails.witness.source,
+  label: '核對收票員的告發 · 查證 1 次',
+  text: evidenceDetails.witness.statement
+};
+const reportedEvidenceDetails = {
+  ...evidenceDetails,
+  leads: { ...evidenceDetails.leads, testimony: reportedTestimony },
+  testimonyOpensInquiry: true,
+  witness: undefined,
+  reason: '守衛核對了劇院收票員的告發證詞、扣下的封套和劇院交接簿，確認原票送往未登記的收件人。'
+};
 
 function secretPay(tariff) {
   return Math.floor(tariff.reward * 176 / 100);
@@ -61,6 +74,14 @@ function ticketSentence(order) {
 
 function ticketLedgerReview(order) {
   if (order.seized && sameIncident(order.ledgerReview, order.seized)) return order.ledgerReview;
+}
+
+function ticketWitnessReaction(order) {
+  if (order.seized && sameIncident(order.witnessReaction, order.seized)) return order.witnessReaction;
+}
+
+function ticketInquiryDetails(order) {
+  return ticketWitnessReaction(order)?.outcome === 'reported' ? reportedEvidenceDetails : evidenceDetails;
 }
 
 export function ticketSentenceBlackMarketNotice(profile, day) {
@@ -124,9 +145,16 @@ export function advanceTicketOrder(profile, action, day, tariff, confirmationDay
     if (confirmationDay !== day) return { notice: '交付卡已跨日，請重新核對當日交差額度。' };
     if (!commissionAvailable(profile, day)) return { notice: '今日交差額度已用完，樣票會留待下次交付。' };
     const { recipient, destination } = order;
-    if (order.willBeCaught) {
+    if (order.route === 'secret' && order.willBeCaught) {
       const seized = { event: order.event, day, at: destination, by: watch };
-      return change({ ...profile, ...update({ seized }) }, `${watch}查扣首演樣票`);
+      const reported = random() >= witnessSilenceChance;
+      const stamp = { event: order.event, transferDay: day, day };
+      const witnessReaction = { ...stamp, source: evidenceDetails.witness.source, at: destination,
+        outcome: reported ? 'reported' : 'silent' };
+      const records = { seized, witnessReaction };
+      if (reported) records.inquiry = { testimony: { ...stamp, source: reportedTestimony.source, text: reportedTestimony.text } };
+      const label = reported ? `${watch}查扣樣票，${witnessReaction.source}主動告發` : `${watch}查扣首演樣票`;
+      return change({ ...profile, ...update(records) }, label);
     }
     const delivered = { day, at: destination, to: recipient, reward: order.reward };
     return settleCommission({ ...profile, ...update({ delivered }) }, day, `把首演樣票交給${recipient}`, { reward: order.reward });
@@ -181,7 +209,7 @@ export function advanceTicketOrder(profile, action, day, tariff, confirmationDay
   }
   if (action.startsWith(inquiryPrefix)) {
     return advanceInquiry(profile, action.slice(inquiryPrefix.length), day, tariff, confirmationDay, {
-      incident, inquiry, details: evidenceDetails, update: next => update({ inquiry: next })
+      incident, inquiry, details: ticketInquiryDetails(order), update: next => update({ inquiry: next })
     });
   }
   return null;
@@ -267,6 +295,7 @@ export function ticketOrderScene(profile, day, tariff, page) {
       `**合法存檔**　送到${routes.legal.destination}，交給${routes.legal.recipient}。報酬 ${tariff.reward} 銀。`,
       `**黑市密令**　送到${routes.secret.destination}，交給${routes.secret.recipient}。成功報酬 ${secretPay(tariff)} 銀，有三分之一機會被查獲。`,
       `**查獲代價**　樣票會被查扣，本次沒有報酬。證詞與物證齊全才會通緝；可申辯、自首或請在場證人作證。裁決成立才罰裁決日合法報酬的 60%（今日 ${fine} 銀），最多扣現金餘額。裁決後可免費交還原票。`,
+      '樣票遭查扣時，在場的劇院收票員可能保持沉默，也可能向守衛告發。',
       '**聲望**　裁決成立時劇院與商會聲望各降 1。交還原票可回補劇院聲望，原票交還且交接簿核對完成後可回補商會聲望。',
       '接案時鎖定報酬。兩條路共用每日 1 次交差額度，交付成功才用掉。未交付的委託可跨日免費放棄。');
     actions.push(['ticket-order-accept-legal', '接受合法存檔'], ['ticket-order-accept-secret', '確認接受黑市密令']);
@@ -311,9 +340,12 @@ export function ticketOrderScene(profile, day, tariff, page) {
     return { lines, actions };
   }
   if (incident && page === 'ticket-order-inquiry') {
-    const opening = `**樣票去向**　${incident.day} 在${incident.at}由${incident.by}查扣。`;
+    const reaction = ticketWitnessReaction(order);
+    const whereabouts = `**樣票去向**　${incident.day} 在${incident.at}由${incident.by}查扣。`;
+    const response = reaction?.outcome === 'reported' ? '主動向守衛告發，證詞已入卷。' : '當時保持沉默，可以另向值勤守衛查證。';
+    const opening = reaction ? `${whereabouts}\n**證人反應｜${reaction.source}**　${response}` : whereabouts;
     const scene = inquiryScene(profile, day, tariff, {
-      incident, inquiry: order.inquiry ?? {}, details: evidenceDetails, prefix: inquiryPrefix, opening
+      incident, inquiry: order.inquiry ?? {}, details: ticketInquiryDetails(order), prefix: inquiryPrefix, opening
     });
     if (scene.verdict && sameIncident(order.remedy, incident)) {
       scene.lines.push(`**補救完成 · ${order.remedy.day}**　原票已交還${order.remedy.to}。`);
