@@ -1,6 +1,7 @@
 import { activeExpedition, change, commissionAvailable, prices, settleCommission } from './first-night.js';
 import { advanceInquiry, assessFine, dailyInvestigations, investigate, investigationsUsed,
   inquiryScene, inquiryVerdict, sameIncident } from './inquiry.js';
+import { ticketSentenceBlackMarketNotice } from './ticket-order.js';
 
 export { dailyInvestigations, investigate, investigationsUsed };
 
@@ -206,6 +207,8 @@ export function advanceCase(profile, action, day, tariff = prices, confirmationD
   if (action === 'case-report' || action === confirmBlackMarket) {
     if (!file.witness || !file.evidence) return { notice: '證詞與物證都齊了才能交差。' };
     if (action === confirmBlackMarket) {
+      const pause = ticketSentenceBlackMarketNotice(profile, day);
+      if (pause) return { notice: pause };
       if (confirmationDay !== day) return { notice: '請核對今天的黑市條件，再確認交付拓片。' };
       const purseCase = { ...file, closedDay: day, blackMarket: { ...blackMarketSeal, day } };
       return settleCommission({ ...profile, purseCase }, day, `「${caseName}」完成黑市交割，交出${blackMarketSeal.item}並歸還原錢袋`,
@@ -266,6 +269,8 @@ export function residentScene(profile, day, tariff = prices, page = 'residents')
       };
     }
     if (page === 'black-market') {
+      const pause = ticketSentenceBlackMarketNotice(profile, day);
+      if (pause) return { lines: ['### 黑市委託 · 青線封記', pause, '回到案件後可直接向啵啵歸還錢袋。'], actions: [] };
       const pay = blackMarketPay(tariff);
       return {
         lines: ['### 黑市委託 · 青線封記',

@@ -11,6 +11,8 @@ const routes = {
 };
 const acceptances = { 'ticket-order-accept-legal': 'legal', 'ticket-order-accept-secret': 'secret' };
 const inquiryPrefix = 'ticket-order-inquiry-';
+export const ticketSentencePage = `${inquiryPrefix}sentence`;
+export const confirmTicketSentence = `${ticketSentencePage}-confirm`;
 const caughtChance = 1 / 3;
 const evidenceDetails = {
   name: '首演樣票密令', incident: '筆密令',
@@ -36,12 +38,30 @@ function secretPay(tariff) {
   return Math.floor(tariff.reward * 176 / 100);
 }
 
+function sentenceEnd(day) {
+  const end = new Date(`${day}T00:00:00Z`);
+  end.setUTCDate(end.getUTCDate() + 2);
+  return end.toISOString().slice(0, 10);
+}
+
+function ticketSentence(order) {
+  if (order?.seized && sameIncident(order.sentence, order.seized)) return order.sentence;
+}
+
+export function ticketSentenceBlackMarketNotice(profile, day) {
+  const sentence = ticketSentence(profile?.ticketOrder);
+  if (sentence && sentence.day <= day && day < sentence.endsOn) {
+    return `服刑期間暫停封記拓片的黑市交割，${sentence.endsOn} 05:00（台灣時間）恢復。`;
+  }
+}
+
 export function canOpenTicketOrder(profile) {
   return Boolean(profile?.ticketOrder || profile?.honey?.closed);
 }
 
 export function ticketOrderActionUsesDay(action) {
-  return Object.hasOwn(acceptances, action) || action === 'ticket-order-deliver' || action === `${inquiryPrefix}verdict`;
+  return Object.hasOwn(acceptances, action) || action === 'ticket-order-deliver' ||
+    action === `${inquiryPrefix}verdict` || action === confirmTicketSentence;
 }
 
 export function advanceTicketOrder(profile, action, day, tariff, confirmationDay, random = Math.random) {
@@ -86,6 +106,13 @@ export function advanceTicketOrder(profile, action, day, tariff, confirmationDay
   const incident = order.seized;
   if (!incident) return { notice: '查無首演樣票的查扣紀錄。' };
   const inquiry = order.inquiry ?? {};
+  if (action === confirmTicketSentence) {
+    if (inquiryVerdict(inquiry, incident)?.outcome !== 'upheld') return { notice: '首演樣票案裁決成立後才可選擇服刑。' };
+    if (ticketSentence(order)) return { notice: '本案已有服刑紀錄。' };
+    if (confirmationDay !== day) return { notice: '確認卡已跨日，請重新核對服刑截止時間。' };
+    const sentence = { event: incident.event, transferDay: incident.day, day, endsOn: sentenceEnd(day) };
+    return change({ ...profile, ...update({ sentence }) }, '向守衛確認主動服刑');
+  }
   if (action === 'ticket-order-remedy') {
     if (!inquiryVerdict(inquiry, incident)) return { notice: '守衛裁決後才可領回並交還原票。' };
     if (sameIncident(order.remedy, incident)) return { notice: '原票已交還劇院票房。' };
@@ -120,6 +147,23 @@ export function ticketOrderScene(profile, day, tariff, page) {
   }
 
   const incident = order.seized;
+  const sentence = ticketSentence(order);
+  if (page === ticketSentencePage) {
+    const verdict = inquiryVerdict(order.inquiry, incident);
+    const lines = ['### 首演樣票案 · 主動服刑'];
+    if (verdict?.outcome !== 'upheld' || sentence) {
+      lines.push(sentence ? '本案已有服刑紀錄，可回盤查頁查看。' : '首演樣票案裁決成立後才可選擇服刑。');
+      return { lines, actions };
+    }
+    lines.push(
+      `**服刑時間**　包含確認當日與次一遊戲日，於 ${sentenceEnd(day)} 05:00（台灣時間）期滿。`,
+      '**期間影響**　守衛會暫停你的錢袋案封記拓片黑市交割。合法委託、交易、生活與王陵探索照常進行。',
+      '**案件處理**　罰款依原裁決結清，服刑不另收費。交還樣票照原流程辦理。',
+      '確認後開始服刑。可以返回盤查頁，照原流程處理樣票。'
+    );
+    actions.push([confirmTicketSentence, '確認主動服刑']);
+    return { lines, actions };
+  }
   if (incident && page === 'ticket-order-inquiry') {
     const opening = `**樣票去向**　${incident.day} 在${incident.at}由${incident.by}查扣。`;
     const scene = inquiryScene(profile, day, tariff, {
@@ -130,6 +174,12 @@ export function ticketOrderScene(profile, day, tariff, page) {
     } else if (scene.verdict) {
       scene.lines.push('原票可免費交還劇院票房。這趟密令已無報酬。');
       scene.actions.push(['ticket-order-remedy', '交還劇院樣票']);
+    }
+    if (sentence) {
+      const status = day < sentence.endsOn ? '服刑中' : '服刑期滿';
+      scene.lines.push(`**${status}**　${sentence.day} 開始，${sentence.endsOn} 05:00（台灣時間）期滿。`);
+    } else if (scene.verdict?.outcome === 'upheld') {
+      scene.actions.push([ticketSentencePage, '查看主動服刑']);
     }
     return scene;
   }

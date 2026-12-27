@@ -3025,6 +3025,148 @@ test('the theater ticket witness files once on old warrants and a judgment still
   assert.deepEqual(game.receipts(traveler).filter(entry => entry.label.includes('裁決成立')).map(entry => entry.silver), [-18]);
 });
 
+test('a voluntary ticket sentence starts once after a conviction and only pauses black-market delivery until expiry', async t => {
+  const directory = mkdtempSync(join(tmpdir(), 'duskbell-ticket-sentence-'));
+  const file = join(directory, 'test.sqlite');
+  const dayLength = 86_400_000;
+  let now = Date.parse('2026-12-27T04:59:59.999+08:00');
+  const reopen = () => openGame(file, () => now, () => 0.1);
+  let game = reopen();
+  t.after(() => {
+    game.close();
+    rmSync(directory, { recursive: true });
+  });
+
+  const serving = '42';
+  const lawful = '43';
+  const declining = '44';
+  const cleared = '45';
+  const convicted = [serving, lawful, declining];
+  const players = [...convicted, cleared];
+  const sentenceAction = 'ticket-order-inquiry-sentence-confirm';
+  const viewSentence = '查看主動服刑';
+  const confirmSentence = '確認主動服刑';
+  const blackMarketAction = 'case-black-market-confirm';
+  const blackMarketLabel = '確認交付拓片 · +52 銀';
+  const read = (player = serving) => game.read(player);
+  const act = (action, player = serving) => game.apply(player, read(player).version, action, read(player).day);
+  const interact = (event = input, player = serving) => respond({ ...event, user: { id: player } }, app, scope, game);
+  const control = (card, label) => card.components.flatMap(row => row.components).find(item => item.label === label);
+  const click = (card, label) => {
+    const item = control(card, label);
+    assert.ok(item, label);
+    return { ...button, customId: item.custom_id };
+  };
+  const press = (card, label, player = serving) => interact(click(card, label), player);
+  const inquiry = async (player = serving) => {
+    const theater = await press(await interact(input, player), '愚者之夜', player);
+    const order = await press(theater, '查看首演樣票委託', player);
+    return press(order, '查看樣票盤查', player);
+  };
+  const purse = async (player = serving) => press(await interact(input, player), '繼續查案', player);
+  const blackMarket = async (player = serving) => press(await purse(player), '查看黑市委託', player);
+  const receipt = card => card.content.match(/收據 #\d+/)?.[0];
+
+  for (const player of players) {
+    completeTutorial(game, player);
+    for (const action of ['honey-boat', 'honey-slip']) assert.ok(act(action, player).receipt);
+  }
+  now += dayLength;
+  for (const player of players) assert.ok(act('honey-report', player).receipt);
+  now += dayLength;
+  for (const player of players) {
+    for (const action of ['ticket-order-accept-secret', 'ticket-order-pickup', 'ticket-order-deliver',
+      'ticket-order-inquiry-rumor', 'ticket-order-inquiry-testimony', 'ticket-order-inquiry-evidence',
+      'ticket-order-inquiry-check', 'ticket-order-inquiry-defense']) assert.ok(act(action, player).receipt);
+  }
+  assert.equal(control(await inquiry(), viewSentence), undefined);
+  assert.match(act(sentenceAction).notice, /裁決成立後才可選擇服刑/);
+  for (const player of convicted) assert.ok(act('ticket-order-inquiry-verdict', player).receipt);
+  const legacy = read();
+  assert.equal(legacy.profile.ticketOrder.sentence, undefined);
+  const insufficient = read(cleared).profile;
+  insufficient.ticketOrder.inquiry.evidence.source = '另一案的交接簿';
+  game.close();
+  const db = new DatabaseSync(file);
+  db.prepare('UPDATE saves SET profile = ? WHERE player = ?').run(JSON.stringify(insufficient), cleared);
+  db.close();
+  game = reopen();
+  assert.deepEqual(read(), legacy);
+  assert.ok(act('ticket-order-inquiry-verdict', cleared).receipt);
+  assert.equal(read(cleared).profile.ticketOrder.inquiry.verdict.outcome, 'insufficient');
+  assert.equal(control(await inquiry(cleared), viewSentence), undefined);
+  assert.match(act(sentenceAction, cleared).notice, /裁決成立後才可選擇服刑/);
+
+  now += dayLength;
+  for (const player of convicted) {
+    for (const action of ['case-accept', 'case-witness', 'case-evidence']) assert.ok(act(action, player).receipt);
+  }
+  const before = read();
+  const preview = await press(await inquiry(), viewSentence);
+  assert.match(preview.content, /服刑時間.*包含確認當日與次一遊戲日.*2026-12-31 05:00/);
+  assert.match(preview.content, /期間影響.*黑市交割.*合法委託、交易、生活與王陵探索照常/);
+  assert.match(preview.content, /罰款依原裁決.*交還樣票照原流程/);
+  assert.ok(control(await press(preview, '回到樣票盤查'), '交還劇院樣票'));
+  assert.deepEqual(read(), before);
+  assert.ok(control(await blackMarket(), blackMarketLabel));
+  const stale = click(preview, confirmSentence);
+  assert.equal(await interact(stale, lawful), undefined);
+  now++;
+  let card = await interact(stale);
+  assert.match(card.content, /確認卡已跨日[\s\S]*2027-01-01 05:00/);
+  assert.deepEqual(read().profile, before.profile);
+
+  const confirm = click(card, confirmSentence);
+  card = await interact(confirm);
+  const originalReceipt = receipt(card);
+  assert.ok(originalReceipt);
+  assert.match(card.content, /服刑中.*2027-01-01 05:00/);
+  assert.equal(control(card, viewSentence), undefined);
+  const { sentence, ...originalOrder } = read().profile.ticketOrder;
+  assert.deepEqual(sentence, { event: originalOrder.seized.event, transferDay: originalOrder.seized.day,
+    day: '2026-12-30', endsOn: '2027-01-01' });
+  assert.deepEqual(originalOrder, before.profile.ticketOrder);
+  assert.equal(read().profile.balance, before.profile.balance);
+  assert.equal(read().profile.reportDay, before.profile.reportDay);
+  assert.match(act(sentenceAction).notice, /已有服刑紀錄/);
+  assert.equal(receipt(await interact(confirm)), originalReceipt);
+  assert.ok(await press(card, '交還劇院樣票'));
+  assert.equal(read().profile.ticketOrder.remedy.to, '劇院票房');
+  assert.ok(act('life-gather').receipt);
+
+  let lawfulCard = await press(await inquiry(lawful), '交還劇院樣票', lawful);
+  lawfulCard = await press(lawfulCard, viewSentence, lawful);
+  assert.ok(receipt(await press(lawfulCard, confirmSentence, lawful)));
+  assert.ok(receipt(await press(await purse(lawful), '歸還錢袋並交差 · +30 銀', lawful)));
+  const declinePreview = await press(await inquiry(declining), viewSentence, declining);
+  await press(declinePreview, '回到樣票盤查', declining);
+  assert.ok(receipt(await press(await blackMarket(declining), blackMarketLabel, declining)));
+  assert.equal(read(declining).profile.ticketOrder.sentence, undefined);
+
+  for (const elapsed of [0, 2 * dayLength - 1]) {
+    if (elapsed) {
+      now += elapsed;
+      game.close();
+      game = reopen();
+    }
+    const paused = await blackMarket();
+    assert.match(paused.content, /服刑期間暫停封記拓片的黑市交割.*2027-01-01 05:00/);
+    assert.equal(control(paused, blackMarketLabel), undefined);
+    const waiting = read();
+    assert.match(act(blackMarketAction).notice, /服刑期間暫停/);
+    assert.deepEqual(read(), waiting);
+  }
+  now++;
+  assert.match((await inquiry()).content, /服刑期滿/);
+  assert.match(act(sentenceAction).notice, /已有服刑紀錄/);
+  const settled = read();
+  assert.equal(receipt(await interact(confirm)), originalReceipt);
+  assert.deepEqual(read(), settled);
+  assert.ok(receipt(await press(await blackMarket(), blackMarketLabel)));
+  assert.deepEqual(read().profile.ticketOrder.sentence, sentence);
+  assert.deepEqual(game.receipts(serving).filter(entry => entry.label.includes('裁決成立')).map(entry => entry.silver), [-18]);
+});
+
 test('the NPC lantern report resumes old prop-room notes and settles a false report only once', async t => {
   const directory = mkdtempSync(join(tmpdir(), 'duskbell-lantern-report-'));
   const file = join(directory, 'test.sqlite');
