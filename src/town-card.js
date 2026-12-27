@@ -35,7 +35,7 @@ import { achievementPage, chapters } from './achievements.js';
 import { confirmHoneyDisguise, confirmHoneyVerdict, honeyScene } from './honey.js';
 import { canOpenTheaterDelivery, cargoActionUsesDay, theaterDeliveryScene } from './theater-delivery.js';
 import {
-  canOpenTicketOrder, canRevisitTicketOffice, ticketCompensationPage, ticketLedgerPage, ticketOfficeRevisitPage,
+  canOpenTicketOrder, canRevisitTicketOffice, ticketCompensationPage, ticketHushPage, ticketLedgerPage, ticketOfficeRevisitPage,
   ticketOrderActionUsesDay, ticketOrderScene, ticketSentencePage
 } from './ticket-order.js';
 import { walkIndex, streetScene } from './town-walks.js';
@@ -544,13 +544,14 @@ export function renderCard(player, state, page = 'home', history = [], preview) 
     const back = [secondary('theater', '回到劇院')];
     if (canRevisitTicketOffice(profile)) back.unshift(secondary('ticket-order-inquiry', '回到樣票盤查'));
     components.push(row(...back));
-  } else if (inTown && ['ticket-order', 'ticket-order-inquiry', ticketSentencePage, ticketCompensationPage, ticketLedgerPage].includes(page)) {
+  } else if (inTown && ['ticket-order', 'ticket-order-inquiry', ticketSentencePage, ticketCompensationPage, ticketLedgerPage,
+    ticketHushPage].includes(page)) {
     const scene = ticketOrderScene(profile, day, tariff, page);
     art.scene = 'theater';
     lines.push(...scene.lines);
     const actions = scene.actions.map(([action, label]) => button(action, label));
     for (let index = 0; index < actions.length; index += 2) components.push(row(...actions.slice(index, index + 2)));
-    if (page === ticketSentencePage || page === ticketCompensationPage || page === ticketLedgerPage) {
+    if (page === ticketSentencePage || page === ticketCompensationPage || page === ticketLedgerPage || page === ticketHushPage) {
       components.push(row(secondary('ticket-order-inquiry', '回到樣票盤查')));
     } else if (page === 'ticket-order-inquiry') components.push(row(secondary('ticket-order', '回到樣票委託')));
     else components.push(row(secondary('theater', '回到劇院')));

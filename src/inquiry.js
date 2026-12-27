@@ -28,6 +28,10 @@ function hasWitnessAccount(inquiry, incident, details) {
   return details.disputedWitness && proofMatches(inquiry.witnessAccount, incident, details.disputedWitness);
 }
 
+function hasVoluntaryReport(inquiry, incident, details) {
+  return details.voluntaryReport && proofMatches(inquiry.witnessReport, incident, details.voluntaryReport);
+}
+
 function witnessComparison(inquiry, incident, details) {
   const comparison = inquiry.witnessComparison;
   if (hasWitnessAccount(inquiry, incident, details) && proofMatches(comparison, incident, details.disputedWitness) &&
@@ -35,13 +39,16 @@ function witnessComparison(inquiry, incident, details) {
 }
 
 function proofsComplete(inquiry, incident, details) {
-  return ['testimony', 'evidence'].every(step => proofMatches(inquiry[step], incident, details.leads[step])) &&
+  const hasTestimony = proofMatches(inquiry.testimony, incident, details.leads.testimony) ||
+    hasVoluntaryReport(inquiry, incident, details);
+  return hasTestimony && proofMatches(inquiry.evidence, incident, details.leads.evidence) &&
     (!details.disputedWitness || Boolean(witnessComparison(inquiry, incident, details)));
 }
 
 function inquiryHasLead(inquiry, incident, details) {
   return sameIncident(inquiry.rumor, incident) ||
     hasWitnessAccount(inquiry, incident, details) ||
+    hasVoluntaryReport(inquiry, incident, details) ||
     (details.testimonyOpensInquiry && proofMatches(inquiry.testimony, incident, details.leads.testimony));
 }
 
@@ -143,6 +150,7 @@ export function inquiryScene(profile, day, tariff, { incident, inquiry, details,
   const canCallWitness = wanted && !witnessed && witness && witness.at === incident.at;
   const verdict = inquiryVerdict(inquiry, incident);
   const hasAccount = hasWitnessAccount(inquiry, incident, details);
+  const hasReport = hasVoluntaryReport(inquiry, incident, details);
   const comparison = witnessComparison(inquiry, incident, details);
   const canCompare = hasAccount && !comparison && !verdict && proofMatches(inquiry.evidence, incident, leads.evidence);
   const lines = [`### ${name}盤查`, opening,
@@ -153,12 +161,14 @@ export function inquiryScene(profile, day, tariff, { incident, inquiry, details,
 
   for (const [step, category] of [['testimony', '證詞'], ['evidence', '物證']]) {
     const fact = inquiry[step];
-    if (sameIncident(fact, incident)) lines.push(`**${category}｜${fact.source}**　${fact.text}`);
-    else {
-      lines.push(`**${category}**　待查證。`);
+    if (sameIncident(fact, incident)) {
+      lines.push(`**${category}｜${fact.source}**　${fact.text}`);
+    } else {
+      if (step !== 'testimony' || !hasReport) lines.push(`**${category}**　待查證。`);
       if (hasLead && left > 0 && !filed && !verdict) actions.push([`${prefix}${step}`, leads[step].label]);
     }
   }
+  if (hasReport) lines.push(`**告發證詞｜${inquiry.witnessReport.source}**　${inquiry.witnessReport.text}`);
   if (hasAccount) lines.push(`**在場證詞｜${inquiry.witnessAccount.source}**　${inquiry.witnessAccount.text}`);
   if (comparison) lines.push(`**證詞矛盾**　${comparison.text}`);
   if (canCompare) actions.push([`${prefix}compare-witness`, disputedWitness.label]);

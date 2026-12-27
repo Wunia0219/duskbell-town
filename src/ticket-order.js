@@ -17,6 +17,9 @@ export const confirmTicketSentence = `${ticketSentencePage}-confirm`;
 export const ticketCompensationPage = `${inquiryPrefix}compensation`;
 export const confirmTicketCompensation = `${ticketCompensationPage}-confirm`;
 export const ticketLedgerPage = `${inquiryPrefix}ledger`;
+export const ticketHushPage = `${inquiryPrefix}hush`;
+const payHushFee = `${ticketHushPage}-pay`;
+const refuseHushFee = `${ticketHushPage}-refuse`;
 const ledgerActions = {
   accept: `${ticketLedgerPage}-accept`,
   confirmRecipient: `${ticketLedgerPage}-recipient-legal`,
@@ -24,8 +27,9 @@ const ledgerActions = {
   submit: `${ticketLedgerPage}-submit`
 };
 const compensationCost = 12;
+const hushFee = 8;
 const caughtChance = 1 / 3;
-const witnessOutcomes = ['silent', 'lied', 'reported'];
+const witnessOutcomes = ['silent', 'demanded', 'lied', 'reported'];
 const witnessResponses = {
   silent: '當時保持沉默，可以另向值勤守衛查證。',
   lied: '向守衛留下了對交接經過的陳述。',
@@ -73,6 +77,12 @@ const disputedEvidenceDetails = {
   },
   reason: '守衛排除與交接簿不符的陳述，再核對值勤守衛的證詞和封套，確認原票送往未登記的收件人。'
 };
+const paidHushEvidenceDetails = { ...evidenceDetails, witness: undefined };
+const refusedHushEvidenceDetails = {
+  ...paidHushEvidenceDetails,
+  voluntaryReport: reportedTestimony,
+  reason: '守衛把案內證詞與扣下的封套及交接簿對照，確認原票送往未登記的收件人。'
+};
 
 function secretPay(tariff) {
   return Math.floor(tariff.reward * 176 / 100);
@@ -96,10 +106,24 @@ function ticketWitnessReaction(order) {
   if (order.seized && sameIncident(order.witnessReaction, order.seized)) return order.witnessReaction;
 }
 
+function ticketHushOffer(order) {
+  const reaction = ticketWitnessReaction(order);
+  if (reaction?.outcome !== 'demanded') return;
+  const { seized, inquiry, hushDecision } = order;
+  return {
+    source: reaction.source, fee: reaction.fee,
+    decision: sameIncident(hushDecision, seized) ? hushDecision : undefined,
+    closed: sameIncident(inquiry?.warrant, seized) || Boolean(inquiryVerdict(inquiry, seized))
+  };
+}
+
 function ticketInquiryDetails(order) {
   const outcome = ticketWitnessReaction(order)?.outcome;
   if (outcome === 'reported') return reportedEvidenceDetails;
   if (outcome === 'lied') return disputedEvidenceDetails;
+  const decision = ticketHushOffer(order)?.decision;
+  if (decision?.outcome === 'paid') return paidHushEvidenceDetails;
+  if (decision?.outcome === 'refused') return refusedHushEvidenceDetails;
   return evidenceDetails;
 }
 
@@ -168,7 +192,8 @@ export function advanceTicketOrder(profile, action, day, tariff, confirmationDay
       const seized = { event: order.event, day, at: destination, by: watch };
       const outcome = witnessOutcomes[Math.floor(random() * witnessOutcomes.length)];
       const stamp = { event: order.event, transferDay: day, day };
-      const witnessReaction = { ...stamp, source: evidenceDetails.witness.source, at: destination, outcome };
+      const witnessReaction = { ...stamp, source: evidenceDetails.witness.source, at: destination, outcome,
+        ...(outcome === 'demanded' && { fee: hushFee }) };
       const records = { seized, witnessReaction };
       if (outcome === 'reported') {
         records.inquiry = { testimony: { ...stamp, source: reportedTestimony.source, text: reportedTestimony.text } };
@@ -178,6 +203,9 @@ export function advanceTicketOrder(profile, action, day, tariff, confirmationDay
         const { source, text } = disputedEvidenceDetails.disputedWitness;
         records.inquiry = { witnessAccount: { ...stamp, source, text } };
         return change({ ...profile, ...update(records) }, `${watch}查扣樣票，${source}留下陳述`);
+      }
+      if (outcome === 'demanded') {
+        return change({ ...profile, ...update(records) }, `${watch}查扣樣票，${witnessReaction.source}索取封口費`);
       }
       return change({ ...profile, ...update(records) }, `${watch}查扣首演樣票`);
     }
@@ -189,6 +217,24 @@ export function advanceTicketOrder(profile, action, day, tariff, confirmationDay
   if (!incident) return { notice: '查無首演樣票的查扣紀錄。' };
   const inquiry = order.inquiry ?? {};
   const verdict = inquiryVerdict(inquiry, incident);
+  if (action === payHushFee || action === refuseHushFee) {
+    const offer = ticketHushOffer(order);
+    if (!offer) return { notice: '本案沒有封口費提議。' };
+    if (offer.decision) return { notice: '封口費提議已有回覆。' };
+    if (offer.closed) return { notice: '守衛已處理通緝或裁決，封口費提議已失效。' };
+    const stamp = { event: incident.event, transferDay: incident.day, day, source: offer.source };
+    if (action === payHushFee) {
+      const balance = profile.balance ?? 0;
+      if (balance < offer.fee) return { notice: `現金不足，封口費需一次付清 ${offer.fee} 銀。` };
+      const hushDecision = { ...stamp, outcome: 'paid', paid: offer.fee };
+      return change({ ...profile, ...update({ hushDecision }), balance: balance - offer.fee },
+        `交給${offer.source} ${offer.fee} 銀封口費`, -offer.fee);
+    }
+    const hushDecision = { ...stamp, outcome: 'refused', paid: 0 };
+    const witnessReport = { ...stamp, text: reportedTestimony.text };
+    return change({ ...profile, ...update({ hushDecision, inquiry: { ...inquiry, witnessReport } }) },
+      `拒絕封口費，${offer.source}向守衛告發`);
+  }
   if (Object.values(ledgerActions).includes(action)) {
     if (!verdict) return { notice: '守衛裁決後才可協助劇院核對交接簿。' };
     const review = ticketLedgerReview(order);
@@ -305,9 +351,38 @@ function ticketOfficeRevisitScene(order) {
   return { lines, actions: [] };
 }
 
+function ticketHushResponse(offer) {
+  if (offer.decision?.outcome === 'paid') return `已收取 ${offer.decision.paid} 銀封口費，對本案保持沉默。`;
+  if (offer.decision?.outcome === 'refused') return '你拒絕付款後，收票員已向守衛告發。';
+  if (offer.closed) return '曾索取封口費，提議已失效，可依案卷續辦。';
+  return `索取 ${offer.fee} 銀封口費，等候回覆。`;
+}
+
+function ticketHushScene(profile, offer) {
+  const lines = ['### 首演樣票案 · 封口費'];
+  const actions = [];
+  if (!offer || offer.decision || offer.closed) {
+    lines.push(offer ? ticketHushResponse(offer) : '本案沒有封口費提議。');
+    return { lines, actions };
+  }
+  const balance = profile.balance ?? 0;
+  lines.push(
+    `**金額**　${offer.source}要你一次付清 ${offer.fee} 銀。目前現金 ${balance} 銀。`,
+    '**付費**　收票員會保持沉默。值勤守衛仍可查證，核實證詞與物證後才能通緝。',
+    '**拒絕**　不扣款。收票員會向守衛告發，證詞入卷後仍須核對物證。',
+    '**合法查證**　可直接返回盤查頁問守衛、核對封套與交接簿。通緝或裁決後，未回覆的提議會失效。'
+  );
+  if (balance >= offer.fee) actions.push([payHushFee, `付 ${offer.fee} 銀封口費`]);
+  else lines.push(`現金還差 ${offer.fee - balance} 銀，可以拒絕或回去查證。`);
+  actions.push([refuseHushFee, '拒絕付封口費']);
+  return { lines, actions };
+}
+
 export function ticketOrderScene(profile, day, tariff, page) {
   const order = profile.ticketOrder;
   if (page === ticketOfficeRevisitPage) return ticketOfficeRevisitScene(order);
+  const hushOffer = order && ticketHushOffer(order);
+  if (page === ticketHushPage) return ticketHushScene(profile, hushOffer);
   const lines = ['### 首演樣票委託'];
   const actions = [];
   if (!canOpenTicketOrder(profile)) {
@@ -320,7 +395,7 @@ export function ticketOrderScene(profile, day, tariff, page) {
       `**合法存檔**　送到${routes.legal.destination}，交給${routes.legal.recipient}。報酬 ${tariff.reward} 銀。`,
       `**黑市密令**　送到${routes.secret.destination}，交給${routes.secret.recipient}。成功報酬 ${secretPay(tariff)} 銀，有三分之一機會被查獲。`,
       `**查獲代價**　樣票會被查扣，本次沒有報酬。證詞與物證齊全才會通緝；可申辯、自首或請在場證人作證。裁決成立才罰裁決日合法報酬的 60%（今日 ${fine} 銀），最多扣現金餘額。裁決後可免費交還原票。`,
-      '樣票遭查扣時，在場的劇院收票員可能保持沉默、主動告發或說謊。',
+      '樣票遭查扣時，在場的劇院收票員可能保持沉默、主動告發、說謊或索取封口費。',
       '**聲望**　裁決成立時劇院與商會聲望各降 1。交還原票可回補劇院聲望，原票交還且交接簿核對完成後可回補商會聲望。',
       '接案時鎖定報酬。兩條路共用每日 1 次交差額度，交付成功才用掉。未交付的委託可跨日免費放棄。');
     actions.push(['ticket-order-accept-legal', '接受合法存檔'], ['ticket-order-accept-secret', '確認接受黑市密令']);
@@ -367,11 +442,14 @@ export function ticketOrderScene(profile, day, tariff, page) {
   if (incident && page === 'ticket-order-inquiry') {
     const reaction = ticketWitnessReaction(order);
     const whereabouts = `**樣票去向**　${incident.day} 在${incident.at}由${incident.by}查扣。`;
-    const response = witnessResponses[reaction?.outcome];
+    const response = hushOffer ? ticketHushResponse(hushOffer) : witnessResponses[reaction?.outcome];
     const opening = response ? `${whereabouts}\n**證人反應｜${reaction.source}**　${response}` : whereabouts;
     const scene = inquiryScene(profile, day, tariff, {
       incident, inquiry: order.inquiry ?? {}, details: ticketInquiryDetails(order), prefix: inquiryPrefix, opening
     });
+    if (hushOffer && !hushOffer.decision && !hushOffer.closed) {
+      scene.actions.push([ticketHushPage, '查看封口費提議']);
+    }
     if (scene.verdict && sameIncident(order.remedy, incident)) {
       scene.lines.push(`**補救完成 · ${order.remedy.day}**　原票已交還${order.remedy.to}。`);
     } else if (scene.verdict) {

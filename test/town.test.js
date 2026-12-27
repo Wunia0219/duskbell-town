@@ -2818,7 +2818,7 @@ test('ticket witnesses stay silent or report once and a report still needs indep
   now += dayLength;
   for (const player of [reported, silent, lawful, legacy]) assert.ok(act('honey-report', player).receipt);
   now += dayLength;
-  assert.match((await order()).content, /查扣.*收票員可能保持沉默、主動告發或說謊/);
+  assert.match((await order()).content, /查扣.*收票員可能保持沉默、主動告發、說謊或索取封口費/);
   for (const player of [reported, silent, lawful, legacy]) {
     assert.ok(act(`ticket-order-accept-${player === lawful ? 'legal' : 'secret'}`, player).receipt);
     assert.ok(act('ticket-order-pickup', player).receipt);
@@ -2914,6 +2914,175 @@ test('ticket witnesses stay silent or report once and a report still needs indep
   }
   assert.deepEqual(read(), settled);
   assert.equal(draws, 6);
+});
+
+test('a ticket witness hush offer is optional and records payment or refusal only once', async t => {
+  const directory = mkdtempSync(join(tmpdir(), 'duskbell-ticket-witness-hush-'));
+  const file = join(directory, 'test.sqlite');
+  const dayLength = 86_400_000;
+  let now = Date.parse('2026-12-27T04:59:59.999+08:00');
+  let draws = 0;
+  const reopen = () => openGame(file, () => now, () => {
+    const roll = [0.1, 0.1, 0.1, 0.1, 0.1, 0.8, 0.3, 0.3, 0.3, 0.3][draws++];
+    assert.notEqual(roll, undefined, 'only the five secret acceptances and five seizures may draw');
+    return roll;
+  });
+  let game = reopen();
+  t.after(() => {
+    game.close();
+    rmSync(directory, { recursive: true });
+  });
+
+  const pays = '42';
+  const lowCash = '43';
+  const ignores = '44';
+  const legacy = '45';
+  const refuses = '46';
+  const players = [pays, lowCash, ignores, legacy, refuses];
+  const offerLabel = '查看封口費提議';
+  const payLabel = '付 8 銀封口費';
+  const refuseLabel = '拒絕付封口費';
+  const pay = 'ticket-order-inquiry-hush-pay';
+  const refuse = 'ticket-order-inquiry-hush-refuse';
+  const rumor = '聽散場傳聞 · 免費';
+  const guard = '詢問酒館外值勤守衛 · 查證 1 次';
+  const evidence = '核對樣票封套與交接簿 · 查證 1 次';
+  const check = '請守衛核對證據';
+  const read = (player = pays) => game.read(player);
+  const act = (action, player = pays) => game.apply(player, read(player).version, action, read(player).day);
+  const interact = (event = input, player = pays) => respond({ ...event, user: { id: player } }, app, scope, game);
+  const control = (card, label) => card.components.flatMap(row => row.components).find(item => item.label === label);
+  const click = (card, label) => {
+    const item = control(card, label);
+    assert.ok(item, label);
+    return { ...button, customId: item.custom_id };
+  };
+  const press = (card, label, player = pays) => interact(click(card, label), player);
+  const inquiry = async (player = pays) => {
+    const theater = await press(await interact(input, player), '愚者之夜', player);
+    const order = await press(theater, '查看首演樣票委託', player);
+    return press(order, '查看樣票盤查', player);
+  };
+  const offer = async (player = pays) => press(await inquiry(player), offerLabel, player);
+  const receipt = card => card.content.match(/收據 #\d+/)?.[0];
+
+  for (const player of players) {
+    completeTutorial(game, player);
+    for (const action of ['honey-boat', 'honey-slip']) assert.ok(act(action, player).receipt);
+  }
+  now += dayLength;
+  for (const player of players) assert.ok(act('honey-report', player).receipt);
+  now += dayLength;
+  for (const player of players) {
+    assert.ok(act('ticket-order-accept-secret', player).receipt);
+    assert.ok(act('ticket-order-pickup', player).receipt);
+  }
+  assert.equal(act(pay).receipt, undefined);
+  assert.equal(act(refuse).receipt, undefined);
+  assert.equal(draws, 5);
+  assert.ok(act('ticket-order-deliver', legacy).receipt);
+  const oldReport = read(legacy).profile.ticketOrder;
+  assert.equal(oldReport.witnessReaction.outcome, 'reported');
+  for (const player of [pays, lowCash, ignores, refuses]) {
+    assert.ok(act('ticket-order-deliver', player).receipt);
+    assert.equal(read(player).profile.ticketOrder.witnessReaction.outcome, 'demanded');
+    assert.equal(read(player).profile.ticketOrder.hushDecision, undefined);
+    assert.equal(read(player).profile.ticketOrder.inquiry, undefined);
+  }
+  const payer = read().profile;
+  const poor = read(lowCash).profile;
+  game.close();
+  const db = new DatabaseSync(file);
+  const save = db.prepare('UPDATE saves SET profile = ? WHERE player = ?');
+  save.run(JSON.stringify({ ...payer, balance: 8 }), pays);
+  save.run(JSON.stringify({ ...poor, balance: 7 }), lowCash);
+  db.close();
+  now++;
+  game = reopen();
+
+  assert.deepEqual(read(legacy).profile.ticketOrder, oldReport);
+  assert.equal(control(await inquiry(legacy), offerLabel), undefined);
+  assert.match(act(pay, legacy).notice, /本案沒有封口費提議/);
+  const before = read();
+  const preview = await offer();
+  assert.match(preview.content, /劇院收票員.*付清 8 銀.*目前現金 8 銀/);
+  assert.match(preview.content, /拒絕.*不扣款.*向守衛告發.*仍須核對物證/);
+  assert.match(preview.content, /合法查證.*問守衛、核對封套與交接簿/);
+  assert.deepEqual(read(), before);
+  const payment = click(preview, payLabel);
+  const competingRefusal = click(preview, refuseLabel);
+  assert.equal(await interact(payment, lowCash), undefined);
+  const paidCard = await interact(payment);
+  const paidReceipt = receipt(paidCard);
+  assert.ok(paidReceipt);
+  assert.match(paidCard.content, /已收取 8 銀封口費.*保持沉默/);
+  assert.equal(read().profile.balance, 0);
+  assert.deepEqual(read().profile.ticketOrder.hushDecision, {
+    event: payer.ticketOrder.seized.event, transferDay: payer.ticketOrder.seized.day, day: read().day,
+    source: '劇院收票員', outcome: 'paid', paid: 8
+  });
+  assert.equal(read().profile.ticketOrder.inquiry, undefined);
+  assert.match((await interact(competingRefusal)).content, /卡的進度已更新/);
+  assert.match(act(pay).notice, /已有回覆/);
+  let paidInquiry = await press(await inquiry(), rumor);
+  paidInquiry = await press(paidInquiry, guard);
+  assert.equal(control(paidInquiry, check), undefined);
+  paidInquiry = await press(paidInquiry, evidence);
+  assert.match((await press(paidInquiry, check)).content, /通緝 · 待陳述/);
+
+  const beforeInsufficientCash = read(lowCash);
+  const lowOffer = await offer(lowCash);
+  assert.match(lowOffer.content, /現金還差 1 銀/);
+  assert.equal(control(lowOffer, payLabel), undefined);
+  assert.match(act(pay, lowCash).notice, /現金不足.*8 銀/);
+  assert.deepEqual(read(lowCash), beforeInsufficientCash);
+  let lowCard = await press(await inquiry(lowCash), rumor, lowCash);
+  lowCard = await press(lowCard, guard, lowCash);
+  const guardRecord = read(lowCash).profile.ticketOrder.inquiry.testimony;
+  const refusal = click(await press(lowCard, offerLabel, lowCash), refuseLabel);
+  lowCard = await interact(refusal, lowCash);
+  const refusalReceipt = receipt(lowCard);
+  assert.ok(refusalReceipt);
+  assert.match(lowCard.content, /拒絕付款後.*告發[\s\S]*告發證詞｜劇院收票員/);
+  const lowOrder = read(lowCash).profile.ticketOrder;
+  assert.equal(lowOrder.hushDecision.outcome, 'refused');
+  assert.equal(lowOrder.hushDecision.paid, 0);
+  assert.equal(lowOrder.inquiry.witnessReport.transferDay, lowOrder.seized.day);
+  assert.deepEqual(lowOrder.inquiry.testimony, guardRecord);
+  assert.equal(lowOrder.inquiry.warrant, undefined);
+  assert.equal(read(lowCash).profile.balance, 7);
+  assert.match(act(refuse, lowCash).notice, /已有回覆/);
+
+  let reported = await press(await offer(refuses), refuseLabel, refuses);
+  assert.equal(control(reported, check), undefined);
+  assert.match(act('ticket-order-inquiry-check', refuses).notice, /證詞與物證都要核對齊全/);
+  reported = await press(reported, evidence, refuses);
+  assert.match((await press(reported, check, refuses)).content, /通緝 · 待陳述/);
+  assert.equal(read(refuses).profile.ticketOrder.inquiry.testimony, undefined);
+  assert.equal(read(refuses).profile.ticketOrder.inquiry.rumor, undefined);
+
+  let lawful = await press(await inquiry(ignores), rumor, ignores);
+  lawful = await press(lawful, guard, ignores);
+  lawful = await press(lawful, evidence, ignores);
+  lawful = await press(lawful, check, ignores);
+  assert.match(lawful.content, /提議已失效/);
+  assert.equal(control(lawful, offerLabel), undefined);
+  assert.match(act(pay, ignores).notice, /提議已失效/);
+  assert.equal(read(ignores).profile.ticketOrder.hushDecision, undefined);
+  assert.equal(read(ignores).profile.ticketOrder.inquiry.witnessReport, undefined);
+  assert.ok(act('buy-bread', ignores).receipt);
+
+  game.close();
+  now += dayLength;
+  game = reopen();
+  for (const [player, event, original] of [[pays, payment, paidReceipt], [lowCash, refusal, refusalReceipt]]) {
+    const settled = read(player);
+    assert.equal(receipt(await interact(event, player)), original);
+    assert.deepEqual(read(player), settled);
+  }
+  assert.deepEqual(game.receipts(pays).filter(entry => entry.label.includes('封口費')).map(entry => entry.silver), [-8]);
+  assert.equal(game.receipts(lowCash).some(entry => entry.label.includes('封口費')), false);
+  assert.equal(draws, 10);
 });
 
 test('a ticket witness contradiction needs matching material evidence and is filed only once', async t => {
