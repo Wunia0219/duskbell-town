@@ -1,0 +1,122 @@
+import { change } from './first-night.js';
+
+export const dailyInvestigations = 2;
+
+export function investigationsUsed(profile, day) {
+  return profile.investigations?.day === day ? profile.investigations.count : 0;
+}
+
+export function investigate(profile, day, update, label) {
+  const used = investigationsUsed(profile, day);
+  if (used >= dailyInvestigations) return { notice: '今日的深入查證額度已用完。台灣時間 05:00 更新。' };
+  return change({ ...profile, investigations: { day, count: used + 1 }, ...update }, label);
+}
+
+export function sameIncident(record, incident) {
+  return record?.event === incident.event && record.transferDay === incident.day;
+}
+
+export function inquiryVerdict(inquiry, incident) {
+  if (incident && sameIncident(inquiry?.verdict, incident)) return inquiry.verdict;
+}
+
+function proofsComplete(inquiry, incident, leads) {
+  return ['testimony', 'evidence'].every(step =>
+    sameIncident(inquiry[step], incident) && inquiry[step].source === leads[step].source);
+}
+
+function defenseFiled(inquiry, incident) {
+  return sameIncident(inquiry.warrant, incident) && sameIncident(inquiry.defense, incident) && Boolean(inquiry.defense.statement);
+}
+
+export function assessFine(profile, tariff, upheld) {
+  const fine = upheld ? Math.floor(tariff.reward * 60 / 100) : 0;
+  return { fine, paid: Math.min(fine, Math.max(0, profile.balance ?? 0)) };
+}
+
+export function advanceInquiry(profile, step, day, tariff, confirmationDay, { incident, inquiry, details, update }) {
+  const { name, incident: phrase, leads, defense } = details;
+  const record = updates => update({ ...inquiry, ...updates });
+  const stamp = { day, event: incident.event, transferDay: incident.day };
+  if (inquiryVerdict(inquiry, incident)) return { notice: `這${phrase}已裁決，可以重讀案卷。` };
+  if (step === 'verdict') {
+    if (!defenseFiled(inquiry, incident)) return { notice: '書面申辯入卷後，守衛才會裁決。' };
+    if (confirmationDay !== day) return { notice: '裁決確認已跨日。請先核對今天的實扣金額。' };
+    const upheld = proofsComplete(inquiry, incident, leads);
+    const { fine, paid } = assessFine(profile, tariff, upheld);
+    const verdict = { ...stamp, outcome: upheld ? 'upheld' : 'insufficient', fine, paid };
+    const label = upheld ? `${name}裁決成立，罰款 ${fine} 銀，實扣 ${paid} 銀` : `${name}裁決證據不足，解除通緝`;
+    return change({ ...profile, ...record({ verdict }), ...(paid > 0 && { balance: profile.balance - paid }) },
+      label, paid > 0 ? -paid : 0);
+  }
+
+  if (step === 'rumor') {
+    if (sameIncident(inquiry.rumor, incident)) return { notice: '傳聞已記進案卷，可以重讀。' };
+    const { source, text } = leads.rumor;
+    return change({ ...profile, ...record({ rumor: { ...stamp, source, text } }) }, `記下${name}的傳聞`);
+  }
+  if (!sameIncident(inquiry.rumor, incident)) return { notice: `先打聽傳聞，再追查這${phrase}。` };
+  if (step === 'testimony' || step === 'evidence') {
+    const { source, text } = leads[step];
+    if (sameIncident(inquiry[step], incident)) return { notice: `已查證${source}，可以重讀。` };
+    return investigate(profile, day, record({ [step]: { ...stamp, source, text } }), `${name}盤查　查證${source}`);
+  }
+  if (step !== 'check' && step !== 'defense') return null;
+  if (!proofsComplete(inquiry, incident, leads)) return { notice: `同一${phrase}的證詞與物證都要核對齊全，才能發出通緝。` };
+  const wanted = sameIncident(inquiry.warrant, incident);
+  if (step === 'check') {
+    if (wanted) return { notice: `這${phrase}已有通緝紀錄。` };
+    return change({ ...profile, ...record({ warrant: stamp }) }, `守衛核對證詞與物證，發出${name}通緝`);
+  }
+  if (!wanted) return { notice: '先交由守衛盤查。' };
+  if (sameIncident(inquiry.defense, incident)) return { notice: '書面申辯已入卷。' };
+  return change({ ...profile, ...record({ defense: { ...stamp, statement: defense } }) }, `提交${name}案的書面申辯`);
+}
+
+export function inquiryScene(profile, day, tariff, { incident, inquiry, details, prefix, opening }) {
+  const { name, incident: phrase, leads, defense, finding, reason } = details;
+  const left = dailyInvestigations - investigationsUsed(profile, day);
+  const hasRumor = sameIncident(inquiry.rumor, incident);
+  const ready = proofsComplete(inquiry, incident, leads);
+  const wanted = ready && sameIncident(inquiry.warrant, incident);
+  const filed = defenseFiled(inquiry, incident);
+  const verdict = inquiryVerdict(inquiry, incident);
+  const lines = [`### ${name}盤查`, opening,
+    `今日深入查證剩 ${left}/${dailyInvestigations} 次 · 台灣時間 05:00 恢復。`,
+    hasRumor ? `**傳聞｜${inquiry.rumor.source}**　${inquiry.rumor.text}` : '**傳聞**　待打聽。'];
+  const actions = [];
+  if (!hasRumor && !filed && !verdict) actions.push([`${prefix}rumor`, leads.rumor.label]);
+
+  for (const [step, category] of [['testimony', '證詞'], ['evidence', '物證']]) {
+    const fact = inquiry[step];
+    if (sameIncident(fact, incident)) lines.push(`**${category}｜${fact.source}**　${fact.text}`);
+    else {
+      lines.push(`**${category}**　待查證。`);
+      if (hasRumor && left > 0 && !filed && !verdict) actions.push([`${prefix}${step}`, leads[step].label]);
+    }
+  }
+
+  if (verdict) {
+    lines.push(`**申辯**　${inquiry.defense.statement}`);
+    if (verdict.outcome === 'upheld') {
+      lines.push(`**裁決 · ${finding}**　${reason}`, `罰款 ${verdict.fine} 銀，實扣 ${verdict.paid} 銀。通緝解除。`);
+    } else {
+      lines.push(`**裁決 · 證據不足**　守衛無法把證詞與物證核對到同一${phrase}。通緝解除，實扣 0 銀。`);
+    }
+  } else if (filed) {
+    const { fine, paid } = assessFine(profile, tariff, ready);
+    lines.push('**通緝 · 申辯已入卷**　等候裁決。', `**申辯**　${inquiry.defense.statement}`,
+      ready ? `案情成立時，罰款為當日合法報酬的 60%（${fine} 銀）。依目前現金，實扣 ${paid} 銀。` :
+        `證詞與物證未能對上這${phrase}。裁決證據不足時，實扣 0 銀。`);
+    actions.push([`${prefix}verdict`, `確認守衛裁決 · 實扣 ${paid} 銀`]);
+  } else if (wanted) {
+    lines.push('**通緝 · 待申辯**　守衛核對了證詞與物證。申辯前不扣款。', `**書面申辯**　${defense}`);
+    actions.push([`${prefix}defense`, '提交書面申辯']);
+  } else if (hasRumor && ready) {
+    lines.push(`證詞與物證齊全。可請守衛核對，指向同一${phrase}才會發出通緝。`);
+    actions.push([`${prefix}check`, '請守衛核對證據']);
+  } else {
+    lines.push(`**盤查 · 待查證**　守衛需要同一${phrase}的證詞和物證。`);
+  }
+  return { lines, actions, verdict };
+}

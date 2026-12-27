@@ -947,6 +947,74 @@ test('physical evidence found first survives a SQLite restart across 05:00', t =
   assert.equal(game.read('other').profile, null);
 });
 
+test('old purse cases import social effects once without changing the facts or unrelated residents', t => {
+  const directory = mkdtempSync(join(tmpdir(), 'duskbell-purse-standing-'));
+  const file = join(directory, 'test.sqlite');
+  let now = Date.parse('2026-12-29T04:59:59.999+08:00');
+  const reopen = () => openGame(file, () => now);
+  let game = reopen();
+  t.after(() => {
+    game.close();
+    rmSync(directory, { recursive: true });
+  });
+  const start = finishTutorial(game);
+  game.close();
+
+  const transferDay = '2026-12-25';
+  const verdictDay = '2026-12-26';
+  const returnDay = '2026-12-27';
+  const event = 'purse-seal-rubbing';
+  const stamp = { event, transferDay };
+  const blackMarket = { day: transferDay, event, item: '青線封記拓片', source: '啵啵的櫃檯', destination: '黑市掮客' };
+  const verdict = { ...stamp, day: verdictDay, outcome: 'upheld', fine: 18, paid: 18 };
+  const caseWithVerdict = { closedDay: transferDay, blackMarket, sealInquiry: { verdict } };
+  const returned = { ...stamp, day: returnDay, from: '旅人代管', to: '啵啵' };
+  const recovered = { ...stamp, day: verdictDay, from: '黑市掮客', to: '旅人代管' };
+  const repairedCase = { ...caseWithVerdict, sealInquiry: { verdict, remedy: { recovered, returned } } };
+  const unrelatedCase = { ...caseWithVerdict, sealInquiry: { verdict: { ...verdict, transferDay: '2026-12-20' } } };
+  const scenarios = [
+    { id: player, purseCase: caseWithVerdict, guild: 4, bobo: 2, effects: { confirmedTrade: verdictDay } },
+    { id: '43', purseCase: repairedCase, guild: 5, bobo: 3, effects: { confirmedTrade: verdictDay, remedyReturned: returnDay } },
+    { id: '44', purseCase: { closedDay: transferDay }, guild: 5, bobo: 3, effects: { legalReturn: transferDay } },
+    { id: '45', purseCase: unrelatedCase, guild: 5, bobo: 2 }
+  ];
+  const db = new DatabaseSync(file);
+  const save = db.prepare('INSERT INTO saves (player, version, profile) VALUES (?, ?, ?) ON CONFLICT(player) DO UPDATE SET profile = excluded.profile');
+  const profiles = new Map();
+  for (const { id, purseCase } of scenarios) {
+    const profile = { ...start.profile, purseCase, standing: { guild: 5, press: 4 }, residentAffinity: { bobo: 2, gru: 7 } };
+    save.run(id, start.version, JSON.stringify(profile));
+    profiles.set(id, profile);
+  }
+  db.close();
+
+  game = reopen();
+  const purchases = new Map();
+  for (const { id, bobo, guild, effects } of scenarios) {
+    const oldProfile = profiles.get(id);
+    const state = game.read(id);
+    assert.equal(state.version, start.version);
+    assert.deepEqual(state.profile, { ...oldProfile, standing: { guild, press: 4 }, residentAffinity: { bobo, gru: 7 },
+      ...(effects && { purseSocialEffects: effects }) });
+    assert.deepEqual(renderCard(id, state, 'street-quay'), renderCard(id, { ...state, profile: oldProfile }, 'street-quay'));
+    assert.deepEqual(game.read(id), state);
+    const bought = game.apply(id, state.version, 'buy-bread');
+    assert.equal(bought.receipt.silver, -4);
+    assert.deepEqual(bought.profile, { ...state.profile, bread: state.profile.bread + 1, balance: state.profile.balance - 4 });
+    purchases.set(id, bought);
+  }
+
+  game.close();
+  now++;
+  game = reopen();
+  for (const [id, bought] of purchases) {
+    const replay = game.apply(id, start.version, 'buy-bread');
+    assert.equal(replay.receipt.id, bought.receipt.id);
+    assert.deepEqual(replay.profile, bought.profile);
+    assert.deepEqual(game.read(id).profile, bought.profile);
+  }
+});
+
 for (const route of ['fight', 'investigate']) {
   test(`the ${route} route alone unlocks all eight memories and the red-heart ending`, t => {
     const dir = mkdtempSync(join(tmpdir(), 'duskbell-red-heart-story-'));

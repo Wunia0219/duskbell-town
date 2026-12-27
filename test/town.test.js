@@ -1968,6 +1968,807 @@ test('the theatre waybill and purse case share checks and payment but keep evide
   assert.match(seated.content, /你捏著那張署名海報/);
 });
 
+test('the NPC clerk disguise resumes old waybills and settles its own evidence and correction once', async t => {
+  const directory = mkdtempSync(join(tmpdir(), 'duskbell-clerk-disguise-'));
+  const file = join(directory, 'test.sqlite');
+  const dayLength = 86_400_000;
+  let now = Date.parse('2026-12-28T04:59:59.999+08:00');
+  const reopen = () => openGame(file, () => now);
+  let game = reopen();
+  t.after(() => {
+    game.close();
+    rmSync(directory, { recursive: true });
+  });
+
+  const refused = '42';
+  const admitted = '43';
+  const legal = '44';
+  const offer = '查看偽裝選項';
+  const confirm = 'honey-disguise-confirm';
+  const verdict = 'honey-inquiry-verdict';
+  const correct = 'honey-disguise-correct';
+  const legalCopy = '向市集調閱原單 · 查證 1 次';
+  const read = (player = refused) => game.read(player);
+  const act = (action, player = refused) => game.apply(player, read(player).version, action, read(player).day);
+  const interact = (event = input, player = refused) => respond({ ...event, user: { id: player } }, app, scope, game);
+  const control = (card, label) => card.components.flatMap(row => row.components).find(item => item.label === label);
+  const click = (card, label) => {
+    const item = control(card, label);
+    assert.ok(item, label);
+    return { ...button, customId: item.custom_id };
+  };
+  const press = (card, label, player = refused) => interact(click(card, label), player);
+  const waybill = async (player = refused) => press(await press(await interact(input, player), '去市集', player), '劇院貨單', player);
+  const receipt = card => card.content.match(/收據 #\d+/)?.[0];
+
+  for (const player of [refused, admitted, legal]) completeTutorial(game, player);
+  assert.equal(control(await waybill(), offer), undefined);
+  assert.equal(act(confirm).receipt, undefined);
+  for (const player of [refused, admitted, legal]) assert.ok(act('honey-boat', player).receipt);
+  const legacy = read();
+  assert.equal(legacy.profile.honey.disguise, undefined);
+  game.close();
+  game = reopen();
+
+  let card = await waybill();
+  assert.ok(control(card, legalCopy));
+  card = await press(card, offer);
+  assert.match(card.content, /在市集帳房自稱劇院抄寫員/);
+  assert.match(card.content, /合計達 28[\s\S]*當場識破[\s\S]*今日 18 銀[\s\S]*最多扣現金餘額/);
+  assert.deepEqual(read(), legacy);
+  const stale = click(card, '確認冒用抄寫員身分');
+  assert.equal(await interact(stale, legal), undefined);
+  assert.ok(control(await press(card, '回到劇院貨單'), legalCopy));
+  now++;
+  const newDay = read();
+  card = await interact(stale);
+  assert.match(card.content, /確認卡已跨日/);
+  assert.deepEqual(read(), newDay);
+  const attempt = click(card, '確認冒用抄寫員身分');
+  card = await interact(attempt);
+  const attemptedReceipt = receipt(card);
+  assert.ok(attemptedReceipt);
+  assert.match(card.content, /識破冒用劇院抄寫員身分，拒絕閱覽/);
+  const caught = read();
+  const incident = { event: 'theater-clerk-impersonation', day: caught.day, identity: '劇院抄寫員',
+    location: '市集帳房', witnessScope: '受理查閱原單的帳房', admitted: false };
+  assert.deepEqual(caught.profile, { ...legacy.profile, honey: { ...legacy.profile.honey, disguise: incident } });
+  assert.equal(act(correct).receipt, undefined);
+  assert.equal(act(verdict).receipt, undefined);
+
+  for (const step of ['honey-slip', 'honey-report']) assert.ok(act(step, legal).receipt);
+  const legalClosed = read(legal);
+  assert.equal(control(await waybill(legal), offer), undefined);
+  assert.equal(act(confirm, legal).receipt, undefined);
+
+  for (let i = 0; i < 2; i++) {
+    for (let j = 0; j < 3; j++) assert.ok(act('life-fish', admitted).receipt);
+    if (i === 0) now += dayLength;
+  }
+  assert.ok(act('note-pot-0', admitted).receipt);
+  for (let i = 0; i < 8; i++) assert.ok(act('build-add-charm', admitted).receipt);
+  const qualified = read(admitted);
+  let through = await press(await waybill(admitted), offer, admitted);
+  assert.match(through.content, /可以通過帳房的問話/);
+  through = await press(through, '確認冒用抄寫員身分', admitted);
+  assert.match(through.content, /先准許閱覽.*事後查出/);
+  const admittedState = read(admitted);
+  assert.equal(admittedState.profile.honey.disguise.admitted, true);
+  assert.equal(admittedState.profile.honey.slip, admittedState.day);
+  assert.deepEqual(admittedState.profile.investigations, qualified.profile.investigations);
+  assert.equal(admittedState.profile.balance, qualified.profile.balance);
+  const optionsAfterDisguise = await waybill(admitted);
+  for (const label of ['對照釣魚手記 · 免費', '查看冒名盤查', '先收起副本', '更正貨單並交差 · +30 銀']) {
+    assert.ok(control(optionsAfterDisguise, label));
+  }
+  assert.ok(act('honey-report', admitted).receipt);
+
+  card = await press(await waybill(), legalCopy);
+  assert.equal(control(card, offer), undefined);
+  assert.ok(act('honey-report').receipt);
+  card = await press(await waybill(), '查看冒名盤查');
+  card = await press(card, '聽帳房外的傳聞 · 免費');
+  assert.match(act('honey-inquiry-check').notice, /同一起冒名/);
+  card = await press(card, '詢問受理調閱的帳房 · 查證 1 次');
+  assert.equal(control(card, '請守衛核對證據'), undefined);
+  assert.match(act('honey-inquiry-evidence').notice, /查證額度已用完/);
+  const pending = read();
+  game.close();
+  now += dayLength;
+  game = reopen();
+  assert.deepEqual(read().profile, pending.profile);
+  card = await press(await waybill(), '查看冒名盤查');
+  card = await press(card, '核對調閱與值班紀錄 · 查證 1 次');
+  assert.match(card.content, /證詞｜市集帳房的證詞[\s\S]*物證｜調閱簿與劇院值班簿/);
+  card = await press(card, '請守衛核對證據');
+  assert.equal(act(verdict).receipt, undefined);
+  assert.equal(read().profile.balance, pending.profile.balance);
+  card = await press(card, '提交書面申辯');
+  const ruling = click(card, '確認守衛裁決 · 實扣 18 銀');
+  card = await interact(ruling);
+  const rulingReceipt = receipt(card);
+  assert.ok(rulingReceipt);
+  assert.match(card.content, /冒用抄寫員身分成立/);
+  const judged = read();
+  assert.equal(judged.profile.balance, pending.profile.balance - 18);
+  assert.equal(judged.profile.honey.disguiseInquiry.verdict.event, incident.event);
+
+  const correction = click(card, '以旅人身分更正登記');
+  card = await interact(correction);
+  const correctionReceipt = receipt(card);
+  assert.ok(correctionReceipt);
+  assert.match(card.content, /補救完成.*更正為旅人身分/);
+  const corrected = read();
+  assert.equal(corrected.profile.balance, judged.profile.balance);
+  assert.equal(corrected.profile.reportDay, judged.profile.reportDay);
+  assert.equal(corrected.profile.honey.closed, pending.profile.honey.closed);
+  assert.equal(corrected.profile.honey.disguiseInquiry.correction.event, incident.event);
+
+  game.close();
+  now += dayLength;
+  game = reopen();
+  for (const [event, original] of [[attempt, attemptedReceipt], [ruling, rulingReceipt], [correction, correctionReceipt]]) {
+    const replay = await interact(event);
+    assert.match(replay.content, /已處理/);
+    assert.equal(receipt(replay), original);
+  }
+  assert.equal(read().version, corrected.version);
+  assert.deepEqual(read().profile, corrected.profile);
+  for (const action of [confirm, verdict, correct, 'honey-report']) assert.equal(act(action).receipt, undefined);
+  assert.equal(game.receipts(refused).filter(item => item.label.includes('劇院抄寫員冒名裁決')).length, 1);
+  assert.deepEqual(read(legal).profile, legalClosed.profile);
+});
+
+test('theater cargo resumes old waybills and settles the same shipment and seizure only once', async t => {
+  const directory = mkdtempSync(join(tmpdir(), 'duskbell-theater-cargo-'));
+  const file = join(directory, 'test.sqlite');
+  const dayLength = 86_400_000;
+  let now = Date.parse('2026-12-27T04:59:59.999+08:00');
+  let draws = 0;
+  const random = () => {
+    const value = [0.1, 0.9][draws++];
+    assert.notEqual(value, undefined, 'only the two smuggling departures may draw');
+    return value;
+  };
+  const reopen = () => openGame(file, () => now, random);
+  let game = reopen();
+  t.after(() => {
+    game.close();
+    rmSync(directory, { recursive: true });
+  });
+
+  const caught = '42';
+  const legal = '43';
+  const clear = '44';
+  const offer = '查看紙王冠補運';
+  const smugglersLeave = '確認走私出發';
+  const turnIn = '交付原箱';
+  const read = (player = caught) => game.read(player);
+  const act = (action, player = caught) => game.apply(player, read(player).version, action, read(player).day);
+  const interact = (event = input, player = caught) => respond({ ...event, user: { id: player } }, app, scope, game);
+  const control = (card, label) => card.components.flatMap(row => row.components).find(item => item.label === label);
+  const click = (card, label) => {
+    const item = control(card, label);
+    assert.ok(item, label);
+    return { ...button, customId: item.custom_id };
+  };
+  const press = (card, label, player = caught) => interact(click(card, label), player);
+  const waybill = async (player = caught) => press(await press(await interact(input, player), '去市集', player), '劇院貨單', player);
+  const cargo = async (player = caught) => press(await waybill(player), offer, player);
+  const receipt = card => card.content.match(/收據 #\d+/)?.[0];
+  const replays = [];
+
+  for (const player of [caught, legal, clear]) completeTutorial(game, player);
+  assert.equal(control(await waybill(), offer), undefined);
+  assert.match(act('cargo-depart-smuggle').notice, /先核對葛魯的船運簿和劇院原單/);
+  for (const player of [caught, legal, clear]) assert.ok(act('honey-cargo', player).receipt);
+  assert.equal(control(await waybill(), offer), undefined);
+  assert.equal(act('cargo-depart-legal').receipt, undefined);
+  assert.ok(act('honey-slip').receipt);
+  for (const player of [legal, clear]) {
+    for (const action of ['honey-boat', 'honey-slip']) assert.ok(act(action, player).receipt);
+  }
+  now += dayLength;
+  assert.ok(act('honey-report', legal).receipt);
+  const old = read();
+  const oldLegal = read(legal);
+  assert.equal(old.profile.theaterDelivery, undefined);
+  assert.equal(oldLegal.profile.theaterDelivery, undefined);
+  game.close();
+  game = reopen();
+
+  let card = await cargo();
+  assert.match(card.content, /葛魯在雲岸碼頭交付一箱備用紙王冠，收件人是劇院服裝師/);
+  assert.match(card.content, /合法運送.*劇院前門.*30 銀/);
+  assert.match(card.content, /走私運送.*劇院卸貨口.*52 銀.*三分之一/);
+  assert.match(card.content, /查獲代價.*原箱會被查扣.*今日 18 銀.*最多扣現金餘額/);
+  assert.deepEqual(read(), old);
+  assert.deepEqual(read(legal), oldLegal);
+  const expired = click(card, smugglersLeave);
+  assert.equal(await interact(expired, legal), undefined);
+  const legalOnRoad = await press(await cargo(legal), '登記後出發', legal);
+  assert.equal(control(legalOnRoad, turnIn), undefined);
+  assert.match(act('cargo-deliver', legal).notice, /今日交差額度已用完/);
+  assert.equal(draws, 0);
+
+  now++;
+  const newDay = read();
+  card = await interact(expired);
+  assert.match(card.content, /出發卡已跨日/);
+  assert.deepEqual(read(), newDay);
+  const departure = click(card, smugglersLeave);
+  card = await interact(departure);
+  replays.push({ player: caught, event: departure, original: receipt(card) });
+  const onRoad = read();
+  assert.equal(onRoad.profile.theaterDelivery.route, 'smuggled');
+  assert.equal(onRoad.profile.theaterDelivery.destination, '劇院卸貨口');
+  assert.equal(onRoad.profile.balance, old.profile.balance);
+  assert.deepEqual(onRoad.profile.honey, old.profile.honey);
+  assert.match(card.content, /成功交付可領 52 銀/);
+  assert.doesNotMatch(card.content, /原箱已查扣/);
+  assert.equal(act('cargo-depart-legal').receipt, undefined);
+  const oldHandoff = click(card, turnIn);
+  await press(await cargo(clear), smugglersLeave, clear);
+  assert.equal(draws, 2);
+
+  game.close();
+  now += dayLength;
+  game = reopen();
+  card = await interact(oldHandoff);
+  assert.match(card.content, /交付卡已跨日/);
+  assert.deepEqual(read().profile, onRoad.profile);
+  for (const [player, pay, place] of [[legal, 30, '劇院前門'], [clear, 52, '劇院卸貨口']]) {
+    const ready = await cargo(player);
+    const exchange = click(ready, turnIn);
+    const delivered = await interact(exchange, player);
+    replays.push({ player, event: exchange, original: receipt(delivered) });
+    const saved = read(player);
+    assert.deepEqual(saved.profile.theaterDelivery.delivered, { day: saved.day, to: '劇院服裝師', at: place, reward: pay });
+    assert.equal(saved.profile.reportDay, saved.day);
+    assert.equal(saved.profile.balance - (player === legal ? oldLegal.profile.balance : old.profile.balance), pay);
+    assert.equal(act('cargo-deliver', player).receipt, undefined);
+  }
+  assert.match(act('honey-report', clear).notice, /交差額度已用完/);
+
+  const handoff = click(card, turnIn);
+  card = await interact(handoff);
+  const seized = read();
+  replays.push({ player: caught, event: handoff, original: receipt(card) });
+  assert.match(card.content, /原箱已查扣.*碼頭守衛.*沒有領取運費/);
+  assert.deepEqual(seized.profile.theaterDelivery.seized, { day: seized.day, from: '劇院卸貨口', by: '碼頭守衛' });
+  assert.equal(seized.profile.balance, old.profile.balance);
+  assert.equal(seized.profile.reportDay, old.profile.reportDay);
+  assert.equal(seized.profile.theaterDelivery.delivered, undefined);
+  assert.equal(draws, 2);
+  assert.equal(act('cargo-remedy').receipt, undefined);
+
+  card = await press(card, '查看走私盤查');
+  card = await press(card, '聽碼頭傳聞 · 免費');
+  assert.match(act('cargo-inquiry-check').notice, /同一筆走私/);
+  card = await press(card, '詢問卸貨口值勤守衛 · 查證 1 次');
+  assert.equal(control(card, '請守衛核對證據'), undefined);
+  card = await press(card, '核對扣貨簿與封條 · 查證 1 次');
+  card = await press(card, '請守衛核對證據');
+  assert.equal(act('cargo-inquiry-verdict').receipt, undefined);
+  assert.equal(read().profile.balance, old.profile.balance);
+  card = await press(card, '提交書面申辯');
+  const verdict = click(card, '確認守衛裁決 · 實扣 18 銀');
+  card = await interact(verdict);
+  replays.push({ player: caught, event: verdict, original: receipt(card) });
+  assert.match(card.content, /未登記運送成立/);
+  const remedy = click(card, '補登並交還原箱');
+  card = await interact(remedy);
+  replays.push({ player: caught, event: remedy, original: receipt(card) });
+  assert.match(card.content, /補救完成.*劇院前門交給劇院服裝師/);
+  const remedied = read();
+  assert.equal(remedied.profile.balance, old.profile.balance - 18);
+  assert.equal(remedied.profile.reportDay, old.profile.reportDay);
+  assert.equal(remedied.profile.theaterDelivery.remedy.transferDay, onRoad.day);
+  assert.equal(remedied.profile.theaterDelivery.delivered, undefined);
+  assert.equal(act('cargo-remedy').receipt, undefined);
+
+  const finished = new Map([caught, legal, clear].map(player => [player, read(player)]));
+  game.close();
+  now += dayLength;
+  game = reopen();
+  for (const { player, event, original } of replays) {
+    assert.ok(original);
+    const replay = await interact(event, player);
+    assert.match(replay.content, /已處理/);
+    assert.equal(receipt(replay), original);
+  }
+  for (const [player, saved] of finished) {
+    assert.equal(read(player).version, saved.version);
+    assert.deepEqual(read(player).profile, saved.profile);
+    assert.equal(act('cargo-deliver', player).receipt, undefined);
+  }
+  assert.equal(game.receipts(caught).filter(item => item.label.includes('紙王冠走私裁決')).length, 1);
+  assert.equal(draws, 2);
+  for (const action of ['life-gather', 'buy-bread', 'honey-boat', 'honey-report']) assert.ok(act(action).receipt);
+});
+
+test('the NPC guild bribe resumes old waybills and charges each offer and verdict at most once', async t => {
+  const directory = mkdtempSync(join(tmpdir(), 'duskbell-guild-bribe-'));
+  const file = join(directory, 'test.sqlite');
+  const dayLength = 86_400_000;
+  let now = Date.parse('2026-12-28T04:59:59.999+08:00');
+  let draws = 0;
+  const random = () => {
+    const value = [0.1, 0.5, 0.9][draws++];
+    assert.notEqual(value, undefined, 'only the three funded offers may draw');
+    return value;
+  };
+  const reopen = () => openGame(file, () => now, random);
+  let game = reopen();
+  t.after(() => {
+    game.close();
+    rmSync(directory, { recursive: true });
+  });
+
+  const accepted = '42';
+  const refused = '43';
+  const caught = '44';
+  const shortCash = '45';
+  const ledgerLabel = '調閱商會補運簿';
+  const offerLabel = '查看行賄選項';
+  const confirmLabel = '確認提出 8 銀';
+  const legalLabel = '合法登記查閱 · 查證 1 次';
+  const inquiryLabel = '查看行賄盤查';
+  const confirm = 'guild-bribe-confirm';
+  const read = (player = accepted) => game.read(player);
+  const act = (action, player = accepted) => game.apply(player, read(player).version, action, read(player).day);
+  const interact = (event = input, player = accepted) => respond({ ...event, user: { id: player } }, app, scope, game);
+  const control = (card, label) => card.components.flatMap(row => row.components).find(item => item.label === label);
+  const click = (card, label) => {
+    const item = control(card, label);
+    assert.ok(item, label);
+    return { ...button, customId: item.custom_id };
+  };
+  const press = (card, label, player = accepted) => interact(click(card, label), player);
+  const guild = async player => press(await press(await interact(input, player), '居民與案件', player), '商會櫃檯', player);
+  const ledger = async player => press(await guild(player), ledgerLabel, player);
+  const receipt = card => card.content.match(/收據 #\d+/)?.[0];
+  const replays = [];
+
+  for (const player of [accepted, refused, caught, shortCash]) completeTutorial(game, player);
+  assert.equal(control(await guild(accepted), ledgerLabel), undefined);
+  assert.match(act(confirm).notice, /先核對葛魯的船運簿和劇院原單/);
+  for (const player of [accepted, refused, caught, shortCash]) {
+    for (const action of ['honey-cargo', 'honey-slip']) assert.ok(act(action, player).receipt);
+  }
+  const legacy = read();
+  const poorProfiles = [caught, shortCash].map(player => read(player).profile);
+  assert.equal(legacy.profile.guildLedger, undefined);
+  game.close();
+  const db = new DatabaseSync(file);
+  const save = db.prepare('UPDATE saves SET profile = ? WHERE player = ?');
+  save.run(JSON.stringify({ ...poorProfiles[0], balance: 11 }), caught);
+  save.run(JSON.stringify({ ...poorProfiles[1], balance: 7 }), shortCash);
+  db.close();
+  game = reopen();
+
+  const shortBefore = read(shortCash);
+  const shortPreview = await press(await ledger(shortCash), offerLabel, shortCash);
+  assert.match(shortPreview.content, /目前現金不足 8 銀/);
+  assert.equal(control(shortPreview, confirmLabel), undefined);
+  assert.match(act(confirm, shortCash).notice, /現金不足 8 銀/);
+  assert.deepEqual(read(shortCash), shortBefore);
+  assert.ok(act('guild-ledger-read', shortCash).receipt);
+  assert.equal(read(shortCash).profile.balance, 7);
+  assert.equal(act(confirm, shortCash).receipt, undefined);
+  assert.equal(draws, 0);
+
+  let card = await ledger(accepted);
+  assert.ok(control(card, legalLabel));
+  card = await press(card, offerLabel);
+  assert.match(card.content, /商會登記員提出 8 銀/);
+  assert.match(card.content, /收受、拒收、查獲各三分之一.*收受時才付 8 銀.*拒收時銀幣退回/);
+  assert.match(card.content, /查獲代價.*裁決成立才罰.*最多扣現金/);
+  assert.deepEqual(read(), legacy);
+  const stale = click(card, confirmLabel);
+  assert.equal(await interact(stale, refused), undefined);
+  now++;
+  const newDay = read();
+  card = await interact(stale);
+  assert.match(card.content, /確認卡已跨日/);
+  assert.deepEqual(read(), newDay);
+  assert.equal(draws, 0);
+
+  const acceptedEvent = click(card, confirmLabel);
+  card = await interact(acceptedEvent);
+  replays.push({ player: accepted, event: acceptedEvent, original: receipt(card) });
+  const paid = read();
+  assert.match(card.content, /抄本.*登記員提前交付/);
+  assert.deepEqual(paid.profile, { ...legacy.profile, balance: legacy.profile.balance - 8,
+    guildLedger: { attempt: { event: 'guild-register-bribe', target: '商會登記員', location: '商會櫃檯',
+      witness: '隔桌核帳的商會司簿', silver: 8, day: paid.day, outcome: 'accepted', paid: 8 }, copy: { day: paid.day, method: 'priority' } } });
+  assert.equal(act(confirm).receipt, undefined);
+  assert.equal(act('guild-ledger-read').receipt, undefined);
+
+  for (const player of [refused, caught]) {
+    const before = read(player);
+    const choice = click(await press(await ledger(player), offerLabel, player), confirmLabel);
+    const result = await interact(choice, player);
+    replays.push({ player, event: choice, original: receipt(result) });
+    const after = read(player);
+    assert.equal(after.profile.guildLedger.attempt.outcome, player === refused ? 'refused' : 'caught');
+    assert.equal(after.profile.guildLedger.attempt.paid, 0);
+    assert.equal(after.profile.balance, before.profile.balance);
+    assert.equal(after.profile.guildLedger.copy, undefined);
+    assert.match(result.content, /銀幣已退回|拒收並退回銀幣/);
+    assert.equal(act(confirm, player).receipt, undefined);
+    assert.ok(control(await ledger(player), legalLabel));
+    assert.ok(act('guild-ledger-read', player).receipt);
+  }
+  assert.equal(draws, 3);
+  assert.equal(control(await ledger(refused), inquiryLabel), undefined);
+  assert.equal(act('guild-bribe-inquiry-rumor', refused).receipt, undefined);
+
+  card = await press(await ledger(caught), inquiryLabel, caught);
+  card = await press(card, '聽櫃檯外的傳聞 · 免費', caught);
+  assert.match(act('guild-bribe-inquiry-check', caught).notice, /同一起行賄/);
+  card = await press(card, '詢問隔桌的商會司簿 · 查證 1 次', caught);
+  assert.equal(control(card, '請守衛核對證據'), undefined);
+  assert.match(act('guild-bribe-inquiry-evidence', caught).notice, /查證額度已用完/);
+  assert.equal(act('guild-bribe-correct', caught).receipt, undefined);
+  assert.equal(read(caught).profile.balance, 11);
+
+  now += dayLength;
+  card = await press(await ledger(caught), inquiryLabel, caught);
+  card = await press(card, '核對封存的異常收件單 · 查證 1 次', caught);
+  assert.match(card.content, /證詞｜商會司簿的證詞[\s\S]*物證｜櫃檯的異常收件單/);
+  card = await press(card, '請守衛核對證據', caught);
+  assert.equal(act('guild-bribe-inquiry-verdict', caught).receipt, undefined);
+  card = await press(card, '提交書面申辯', caught);
+  assert.equal(read(caught).profile.balance, 11);
+  const verdict = click(card, '確認守衛裁決 · 實扣 11 銀');
+  card = await interact(verdict, caught);
+  replays.push({ player: caught, event: verdict, original: receipt(card) });
+  assert.match(card.content, /提出行賄成立[\s\S]*罰款 18 銀，實扣 11 銀/);
+  const withdrawal = click(card, '撤回優先請求');
+  card = await interact(withdrawal, caught);
+  replays.push({ player: caught, event: withdrawal, original: receipt(card) });
+  assert.match(card.content, /補救完成.*原順序/);
+  assert.equal(read(caught).profile.balance, 0);
+  assert.equal(read(caught).profile.guildLedger.copy.method, 'registered');
+
+  const settled = new Map([accepted, refused, caught, shortCash].map(player => [player, read(player)]));
+  game.close();
+  now += dayLength;
+  game = reopen();
+  for (const { player, event, original } of replays) {
+    assert.ok(original);
+    const replay = await interact(event, player);
+    assert.match(replay.content, /已處理/);
+    assert.equal(receipt(replay), original);
+  }
+  for (const [player, before] of settled) {
+    const after = read(player);
+    assert.equal(after.version, before.version);
+    assert.deepEqual(after.profile, before.profile);
+  }
+  assert.equal(game.receipts(accepted).filter(item => item.silver === -8).length, 1);
+  assert.equal(game.receipts(caught).filter(item => item.silver === -11).length, 1);
+  assert.equal(act('guild-bribe-inquiry-verdict', caught).receipt, undefined);
+  assert.equal(act('guild-bribe-correct', caught).receipt, undefined);
+  assert.equal(draws, 3);
+});
+
+test('the NPC prop room resumes an old closed case and records entry, evidence and remedy only once', async t => {
+  const directory = mkdtempSync(join(tmpdir(), 'duskbell-prop-room-'));
+  const file = join(directory, 'test.sqlite');
+  const dayLength = 86_400_000;
+  let now = Date.parse('2026-12-28T04:59:59.999+08:00');
+  let draws = 0;
+  const random = () => {
+    const value = [0.1, 0.9][draws++];
+    assert.notEqual(value, undefined, 'only the two confirmed entries may draw');
+    return value;
+  };
+  const reopen = () => openGame(file, () => now, random);
+  let game = reopen();
+  t.after(() => {
+    game.close();
+    rmSync(directory, { recursive: true });
+  });
+
+  const caught = '42';
+  const unseen = '43';
+  const legal = '44';
+  const door = '查看劇院道具庫';
+  const escort = '請道具師陪同 · 查證 1 次';
+  const preview = '查看潛入選項';
+  const enter = '確認潛入道具庫';
+  const confirm = 'prop-room-sneak-confirm';
+  const read = (player = caught) => game.read(player);
+  const act = (action, player = caught) => game.apply(player, read(player).version, action, read(player).day);
+  const interact = (event = input, player = caught) => respond({ ...event, user: { id: player } }, app, scope, game);
+  const control = (card, label) => card.components.flatMap(row => row.components).find(item => item.label === label);
+  const click = (card, label) => {
+    const item = control(card, label);
+    assert.ok(item, label);
+    return { ...button, customId: item.custom_id };
+  };
+  const press = (card, label, player = caught) => interact(click(card, label), player);
+  const theater = async player => press(await interact(input, player), '愚者之夜', player);
+  const propRoom = async player => press(await theater(player), door, player);
+  const receipt = card => card.content.match(/收據 #\d+/)?.[0];
+  const replays = [];
+
+  for (const player of [caught, unseen, legal]) {
+    completeTutorial(game, player);
+    for (const action of ['honey-boat', 'honey-slip']) assert.ok(act(action, player).receipt);
+  }
+  assert.equal(control(await theater(), door), undefined);
+  assert.match(act(confirm).notice, /先完成劇院貨單/);
+  assert.equal(act('prop-room-escorted').receipt, undefined);
+  now += dayLength;
+  for (const player of [caught, unseen, legal]) assert.ok(act('honey-report', player).receipt);
+  const old = read();
+  assert.equal(old.profile.propRoom, undefined);
+  game.close();
+  game = reopen();
+
+  let card = await propRoom();
+  assert.ok(control(card, escort));
+  card = await press(card, preview);
+  assert.match(card.content, /未經劇院道具師同意進入劇院道具庫，抄錄待修燈籠的編號/);
+  assert.match(card.content, /三分之一.*發現並請離.*拿不到抄錄/);
+  assert.match(card.content, /今日 18 銀.*最多扣現金/);
+  assert.deepEqual(read(), old);
+  const stale = click(card, enter);
+  assert.equal(await interact(stale, legal), undefined);
+  assert.ok(control(await press(card, '回到庫房入口'), escort));
+  now++;
+  const newDay = read();
+  card = await interact(stale);
+  assert.match(card.content, /確認卡已跨日/);
+  assert.deepEqual(read(), newDay);
+  assert.equal(draws, 0);
+
+  const caughtEntry = click(card, enter);
+  card = await interact(caughtEntry);
+  replays.push({ player: caught, event: caughtEntry, original: receipt(card) });
+  assert.match(card.content, /被守衛發現並請離/);
+  assert.ok(control(card, escort));
+  const spotted = read();
+  const incident = { event: 'theater-prop-room-entry', location: '劇院道具庫', objective: '抄錄待修燈籠的編號',
+    host: '劇院道具師', witness: '道具庫的值勤守衛', day: spotted.day, discovered: true };
+  assert.deepEqual(spotted.profile, { ...old.profile, propRoom: { attempt: incident } });
+  assert.equal(act(confirm).receipt, undefined);
+  assert.equal(act('prop-room-remedy').receipt, undefined);
+
+  const beforeUnseen = read(unseen);
+  const unseenEntry = click(await press(await propRoom(unseen), preview, unseen), enter);
+  card = await interact(unseenEntry, unseen);
+  replays.push({ player: unseen, event: unseenEntry, original: receipt(card) });
+  assert.match(card.content, /抄下待修燈籠編號/);
+  assert.match(card.content, /待修簿抄錄.*藍玻璃燈籠列為三號/);
+  assert.deepEqual(read(unseen).profile.investigations, beforeUnseen.profile.investigations);
+  assert.equal(read(unseen).profile.propRoom.note.route, 'sneak');
+  assert.equal(control(card, '查看擅入盤查'), undefined);
+
+  const beforeLegal = read(legal);
+  const escorted = click(await propRoom(legal), escort);
+  card = await interact(escorted, legal);
+  replays.push({ player: legal, event: escorted, original: receipt(card) });
+  assert.match(card.content, /由道具師陪同進入道具庫/);
+  assert.deepEqual(read(legal).profile.investigations, { day: beforeLegal.day, count: 1 });
+  assert.equal(read(legal).profile.propRoom.attempt, undefined);
+  assert.equal(read(legal).profile.propRoom.note.route, 'escorted');
+  assert.equal(act(confirm, legal).receipt, undefined);
+  assert.equal(draws, 2);
+
+  assert.ok(act('prop-room-escorted').receipt);
+  card = await press(await propRoom(), '查看擅入盤查');
+  assert.match(card.content, /在劇院道具庫被道具庫的值勤守衛發現並請離/);
+  card = await press(card, '聽門廳傳聞 · 免費');
+  assert.match(act('prop-room-inquiry-check').notice, /同一起擅入/);
+  card = await press(card, '詢問庫門值勤守衛 · 查證 1 次');
+  assert.equal(control(card, '請守衛核對證據'), undefined);
+  assert.match(act('prop-room-inquiry-evidence').notice, /查證額度已用完/);
+  assert.equal(read().profile.balance, old.profile.balance);
+
+  game.close();
+  now += dayLength;
+  game = reopen();
+  card = await press(await propRoom(), '查看擅入盤查');
+  card = await press(card, '核對巡查紀錄與陪同簿 · 查證 1 次');
+  assert.match(card.content, /證詞｜庫門值勤守衛的證詞[\s\S]*物證｜巡查紀錄與陪同簿/);
+  card = await press(card, '請守衛核對證據');
+  assert.equal(act('prop-room-inquiry-verdict').receipt, undefined);
+  assert.equal(read().profile.balance, old.profile.balance);
+  card = await press(card, '提交書面申辯');
+  const verdict = click(card, '確認守衛裁決 · 實扣 18 銀');
+  card = await interact(verdict);
+  replays.push({ player: caught, event: verdict, original: receipt(card) });
+  assert.match(card.content, /未經許可進入道具庫成立/);
+  const remedy = click(card, '向道具師說明並補登');
+  card = await interact(remedy);
+  replays.push({ player: caught, event: remedy, original: receipt(card) });
+  assert.match(card.content, /補救完成.*擅入與離場紀錄已補登/);
+  assert.equal(read().profile.balance, old.profile.balance - 18);
+  assert.equal(read().profile.reportDay, old.profile.reportDay);
+  assert.deepEqual(read().profile.honey, old.profile.honey);
+  assert.equal(read().profile.propRoom.note.route, 'escorted');
+
+  const settled = new Map([caught, unseen, legal].map(player => [player, read(player)]));
+  game.close();
+  now += dayLength;
+  game = reopen();
+  for (const { player, event, original } of replays) {
+    assert.ok(original);
+    const replay = await interact(event, player);
+    assert.match(replay.content, /已處理/);
+    assert.equal(receipt(replay), original);
+  }
+  for (const [player, state] of settled) {
+    const latest = read(player);
+    assert.equal(latest.version, state.version);
+    assert.deepEqual(latest.profile, state.profile);
+    assert.equal(act('prop-room-escorted', player).receipt, undefined);
+  }
+  assert.equal(game.receipts(caught).filter(item => item.silver === -18).length, 1);
+  assert.equal(act('prop-room-remedy').receipt, undefined);
+  assert.equal(draws, 2);
+});
+
+test('the NPC lantern report resumes old prop-room notes and settles a false report only once', async t => {
+  const directory = mkdtempSync(join(tmpdir(), 'duskbell-lantern-report-'));
+  const file = join(directory, 'test.sqlite');
+  const dayLength = 86_400_000;
+  let now = Date.parse('2026-12-28T04:59:59.999+08:00');
+  let draws = 0;
+  const random = () => {
+    const value = [0.1, 0.9][draws++];
+    assert.notEqual(value, undefined, 'only the two confirmed false reports may draw');
+    return value;
+  };
+  const reopen = () => openGame(file, () => now, random);
+  let game = reopen();
+  t.after(() => {
+    game.close();
+    rmSync(directory, { recursive: true });
+  });
+
+  const caught = '42';
+  const believed = '43';
+  const honest = '44';
+  const reportLink = '回報三號燈籠';
+  const offer = '查看說謊選項';
+  const truth = '如實說明仍待修 · 查證 1 次';
+  const lie = '確認謊稱燈籠已驗收';
+  const confirm = 'lantern-report-confirm';
+  const read = (player = caught) => game.read(player);
+  const act = (action, player = caught) => game.apply(player, read(player).version, action, read(player).day);
+  const interact = (event = input, player = caught) => respond({ ...event, user: { id: player } }, app, scope, game);
+  const control = (card, label) => card.components.flatMap(row => row.components).find(item => item.label === label);
+  const click = (card, label) => {
+    const item = control(card, label);
+    assert.ok(item, label);
+    return { ...button, customId: item.custom_id };
+  };
+  const press = (card, label, player = caught) => interact(click(card, label), player);
+  const propRoom = async player => {
+    const theater = await press(await interact(input, player), '愚者之夜', player);
+    return press(theater, '查看劇院道具庫', player);
+  };
+  const report = async player => press(await propRoom(player), reportLink, player);
+  const receipt = card => card.content.match(/收據 #\d+/)?.[0];
+  const replays = [];
+
+  for (const player of [caught, believed, honest]) {
+    completeTutorial(game, player);
+    for (const action of ['honey-boat', 'honey-slip']) assert.ok(act(action, player).receipt);
+  }
+  now += dayLength;
+  for (const player of [caught, believed, honest]) assert.ok(act('honey-report', player).receipt);
+  assert.equal(control(await propRoom(), reportLink), undefined);
+  assert.match(act(confirm).notice, /先在劇院道具庫取得待修簿抄錄/);
+  assert.equal(act('lantern-report-truth').receipt, undefined);
+  for (const player of [caught, believed, honest]) assert.ok(act('prop-room-escorted', player).receipt);
+  const old = read();
+  assert.equal(old.profile.lanternReport, undefined);
+  game.close();
+  game = reopen();
+
+  let card = await report();
+  assert.ok(control(card, truth));
+  card = await press(card, offer);
+  assert.match(card.content, /劇院交班櫃檯的劇院道具師/);
+  assert.match(card.content, /三號藍玻璃燈籠已經修好，修繕師傅也驗過了/);
+  assert.match(card.content, /三分之一.*當場拆穿.*拒收這句回報/);
+  assert.match(card.content, /今日 18 銀.*最多扣現金/);
+  assert.deepEqual(read(), old);
+  const stale = click(card, lie);
+  assert.equal(await interact(stale, honest), undefined);
+  assert.ok(control(await press(card, '回到交班櫃檯'), truth));
+  now++;
+  const newDay = read();
+  card = await interact(stale);
+  assert.match(card.content, /確認卡已跨日/);
+  assert.deepEqual(read(), newDay);
+  assert.equal(draws, 0);
+
+  const falseReport = click(card, lie);
+  card = await interact(falseReport);
+  replays.push({ player: caught, event: falseReport, original: receipt(card) });
+  assert.match(card.content, /原說法被拆穿/);
+  assert.ok(control(card, truth));
+  const exposed = read();
+  const incident = { event: 'theater-lantern-false-report', listener: '劇院道具師', location: '劇院交班櫃檯',
+    witness: '在櫃檯核對交班簿的劇院司簿', statement: '三號藍玻璃燈籠已經修好，修繕師傅也驗過了。', day: exposed.day, exposed: true };
+  assert.deepEqual(exposed.profile, { ...old.profile, lanternReport: { attempt: incident } });
+  assert.equal(act(confirm).receipt, undefined);
+  assert.equal(act('lantern-report-remedy').receipt, undefined);
+
+  const beforeBelieved = read(believed);
+  const believedEvent = click(await press(await report(believed), offer, believed), lie);
+  const believedCard = await interact(believedEvent, believed);
+  replays.push({ player: believed, event: believedEvent, original: receipt(believedCard) });
+  assert.match(believedCard.content, /先按口頭說法登記為已驗收/);
+  const acknowledged = read(believed);
+  assert.equal(acknowledged.profile.lanternReport.report.route, 'lie');
+  assert.equal(acknowledged.profile.balance, beforeBelieved.profile.balance);
+  assert.deepEqual(acknowledged.profile.investigations, beforeBelieved.profile.investigations);
+  assert.equal(act('lantern-report-inquiry-rumor', believed).receipt, undefined);
+
+  const truthful = click(await report(honest), truth);
+  const lawful = await interact(truthful, honest);
+  replays.push({ player: honest, event: truthful, original: receipt(lawful) });
+  assert.match(lawful.content, /三號藍玻璃燈籠仍待修/);
+  assert.equal(read(honest).profile.lanternReport.report.route, 'truth');
+  assert.equal(read(honest).profile.lanternReport.attempt, undefined);
+  assert.deepEqual(read(honest).profile.investigations, { day: newDay.day, count: 1 });
+  assert.equal(act(confirm, honest).receipt, undefined);
+
+  card = await press(card, '查看不實回報盤查');
+  card = await press(card, '聽交班櫃檯的傳聞 · 免費');
+  assert.match(act('lantern-report-inquiry-check').notice, /同一次不實回報/);
+  card = await press(card, '詢問在場的劇院司簿 · 查證 1 次');
+  assert.equal(control(card, '請守衛核對證據'), undefined);
+  card = await press(card, '比對待修簿與工坊回條 · 查證 1 次');
+  assert.match(card.content, /證詞｜劇院司簿的證詞[\s\S]*物證｜待修簿與工坊回條/);
+  card = await press(card, '請守衛核對證據');
+  assert.equal(act('lantern-report-inquiry-verdict').receipt, undefined);
+  assert.equal(read().profile.balance, old.profile.balance);
+  card = await press(card, '提交書面申辯');
+  const verdict = click(card, '確認守衛裁決 · 實扣 18 銀');
+  card = await interact(verdict);
+  replays.push({ player: caught, event: verdict, original: receipt(card) });
+  assert.match(card.content, /不實回報成立/);
+  const remedy = click(card, '向道具師更正回報');
+  card = await interact(remedy);
+  replays.push({ player: caught, event: remedy, original: receipt(card) });
+  assert.match(card.content, /補救完成.*還沒有驗收/);
+  const corrected = read();
+  assert.equal(corrected.profile.lanternReport.report.status, 'waiting-for-repair');
+  assert.equal(corrected.profile.balance, old.profile.balance - 18);
+  assert.equal(corrected.profile.reportDay, old.profile.reportDay);
+  assert.deepEqual(corrected.profile.propRoom, old.profile.propRoom);
+  assert.equal(act('lantern-report-truth').receipt, undefined);
+
+  const settled = new Map([caught, believed, honest].map(player => [player, read(player)]));
+  game.close();
+  now += dayLength;
+  game = reopen();
+  for (const { player, event, original } of replays) {
+    assert.ok(original);
+    const replay = await interact(event, player);
+    assert.match(replay.content, /已處理/);
+    assert.equal(receipt(replay), original);
+  }
+  for (const [player, state] of settled) {
+    const latest = read(player);
+    assert.equal(latest.version, state.version);
+    assert.deepEqual(latest.profile, state.profile);
+  }
+  assert.equal(game.receipts(caught).filter(item => item.silver === -18).length, 1);
+  assert.equal(act('lantern-report-remedy').receipt, undefined);
+  assert.equal(act('lantern-report-inquiry-verdict').receipt, undefined);
+  assert.equal(draws, 2);
+});
+
 test('the private resident card separates rumor, statement, evidence and settlement', async t => {
   let now = Date.parse('2026-12-27T04:59:59.999+08:00');
   const game = openGame(':memory:', () => now);
@@ -2267,6 +3068,411 @@ test('a legacy black-market case needs both linked proofs before issuing a repla
   assert.equal(game.receipts(black).filter(item => item.silver === 52).length, 1);
   assert.ok(act('honey-slip').receipt);
   assert.ok(act('honey-report').receipt);
+});
+
+test('filed seal defenses resume at judgment and pay at most the available cash once', async t => {
+  const directory = mkdtempSync(join(tmpdir(), 'duskbell-seal-verdict-'));
+  const file = join(directory, 'test.sqlite');
+  const dayLength = 86_400_000;
+  let now = Date.parse('2026-12-28T04:59:59.999+08:00');
+  const reopen = () => openGame(file, () => now);
+  let game = reopen();
+  t.after(() => {
+    game.close();
+    rmSync(directory, { recursive: true });
+  });
+
+  const judgment = 'case-inquiry-verdict';
+  const read = (player = '42') => game.read(player);
+  const act = (action, player = '42') => game.apply(player, read(player).version, action, read(player).day);
+  const interact = (event = input, player = '42') => respond({ ...event, user: { id: player } }, app, scope, game);
+  const control = (card, label) => card.components.flatMap(row => row.components).find(item => item.label === label);
+  const click = (card, label) => {
+    const item = control(card, label);
+    assert.ok(item, label);
+    return { ...button, customId: item.custom_id };
+  };
+  const open = async player => {
+    const home = await interact(input, player);
+    const cases = await interact(click(home, '居民與案件'), player);
+    return interact(click(cases, '查看封記盤查'), player);
+  };
+  const receipt = card => card.content.match(/收據 #\d+/)?.[0];
+
+  completeTutorial(game);
+  for (const action of ['case-accept', 'case-witness', 'case-evidence']) assert.ok(act(action).receipt);
+  now += dayLength;
+  for (const action of ['case-black-market-confirm', 'case-inquiry-rumor', 'case-inquiry-testimony', 'case-inquiry-evidence']) {
+    assert.ok(act(action).receipt);
+  }
+  const beforeWarrant = read();
+  assert.match(act(judgment).notice, /書面申辯入卷後/);
+  assert.deepEqual(read(), beforeWarrant);
+  assert.ok(act('case-inquiry-check').receipt);
+  const wanted = read();
+  assert.match(act(judgment).notice, /書面申辯入卷後/);
+  assert.deepEqual(read(), wanted);
+  assert.ok(act('case-inquiry-defense').receipt);
+  const legacy = read();
+  assert.equal(legacy.profile.balance, beforeWarrant.profile.balance);
+  assert.equal(legacy.profile.purseCase.sealInquiry.verdict, undefined);
+
+  const scenarios = [
+    { player: '42', balance: 5, fine: 18, paid: 5, outcome: 'upheld' },
+    { player: '43', balance: 0, fine: 18, paid: 0, outcome: 'upheld' },
+    { player: '44', balance: 60, fine: 18, paid: 18, outcome: 'upheld' },
+    { player: '45', balance: 60, fine: 0, paid: 0, outcome: 'insufficient' }
+  ];
+  game.close();
+  const db = new DatabaseSync(file);
+  const upsert = db.prepare('INSERT INTO saves (player, version, profile) VALUES (?, ?, ?) ON CONFLICT(player) DO UPDATE SET profile = excluded.profile');
+  for (const { player, balance, outcome } of scenarios) {
+    const profile = structuredClone(legacy.profile);
+    profile.balance = balance;
+    if (outcome === 'insufficient') profile.purseCase.sealInquiry.evidence.transferDay = '2026-12-20';
+    upsert.run(player, legacy.version, JSON.stringify(profile));
+  }
+  db.close();
+  game = reopen();
+
+  const old = read();
+  const stale = click(await open('42'), '確認守衛裁決 · 實扣 5 銀');
+  assert.equal(await interact(stale, '43'), undefined);
+  assert.deepEqual(read(), old);
+  now++;
+  const newDay = read();
+  assert.notEqual(newDay.day, old.day);
+  assert.match((await interact(stale)).content, /裁決確認已跨日/);
+  assert.deepEqual(read(), newDay);
+
+  const judgments = [];
+  for (const { player, balance, fine, paid, outcome } of scenarios) {
+    const before = read(player);
+    const label = `確認守衛裁決 · 實扣 ${paid} 銀`;
+    const preview = await open(player);
+    const confirm = click(preview, label);
+    assert.deepEqual(read(player), before);
+    if (outcome === 'upheld') assert.match(preview.content, /合法報酬的 60%（18 銀）/);
+    else assert.match(preview.content, /證詞與物證未能對上/);
+    const card = await interact(confirm, player);
+    const settled = read(player);
+    const originalCase = before.profile.purseCase;
+    const verdict = { day: before.day, event: originalCase.blackMarket.event, transferDay: originalCase.blackMarket.day,
+      outcome, fine, paid };
+    const social = outcome === 'upheld' ? { standing: { guild: -1 }, purseSocialEffects: { confirmedTrade: before.day } } : {};
+    assert.deepEqual(settled.profile, { ...before.profile, ...social, balance: balance - paid,
+      purseCase: { ...originalCase, sealInquiry: { ...originalCase.sealInquiry, verdict } } });
+    assert.equal(settled.version, before.version + 1);
+    assert.equal(control(card, label), undefined);
+    assert.match(card.content, /通緝解除/);
+    if (outcome === 'upheld') assert.match(card.content, /拓片交割成立.*啵啵確認收回錢袋/);
+    else assert.match(card.content, /裁決 · 證據不足/);
+    assert.ok(receipt(card));
+    judgments.push({ player, confirm, settled, receiptId: receipt(card), paid, before });
+  }
+
+  game.close();
+  now += dayLength;
+  game = reopen();
+  for (const { player, confirm, settled, receiptId, paid, before } of judgments) {
+    const replay = await interact(confirm, player);
+    assert.match(replay.content, /已處理/);
+    assert.equal(receipt(replay), receiptId);
+    assert.equal(read(player).version, settled.version);
+    assert.deepEqual(read(player).profile, settled.profile);
+    assert.equal(act(judgment, player).receipt, undefined);
+    const charge = game.apply(player, before.version, judgment, before.day).receipt;
+    assert.equal(charge.silver, paid === 0 ? 0 : -paid);
+    assert.equal(game.receipts(player).filter(item => item.label.includes('青線封記裁決')).length, paid === 0 ? 0 : 1);
+  }
+  for (const action of ['life-gather', 'honey-boat', 'honey-slip', 'honey-report']) assert.ok(act(action).receipt);
+  assert.equal(read().profile.balance, 30);
+});
+
+test('old verdicts let travelers recover and return one rubbing and revisit Bobo without resettling', async t => {
+  const directory = mkdtempSync(join(tmpdir(), 'duskbell-seal-remedy-'));
+  const file = join(directory, 'test.sqlite');
+  const dayLength = 86_400_000;
+  let now = Date.parse('2026-12-28T04:59:59.999+08:00');
+  const reopen = () => openGame(file, () => now);
+  let game = reopen();
+  t.after(() => {
+    game.close();
+    rmSync(directory, { recursive: true });
+  });
+
+  const upheld = '42';
+  const legal = '43';
+  const insufficient = '44';
+  const recover = 'case-remedy-recover';
+  const giveBack = 'case-remedy-return';
+  const recoveryLabel = '取回原拓片 · 免費';
+  const returnLabel = '把原拓片交還啵啵';
+  const revisitLabel = '回訪啵啵';
+  const read = (player = upheld) => game.read(player);
+  const act = (action, player = upheld) => game.apply(player, read(player).version, action, read(player).day);
+  const interact = (event = input, player = upheld) => respond({ ...event, user: { id: player } }, app, scope, game);
+  const control = (card, label) => card.components.flatMap(row => row.components).find(item => item.label === label);
+  const click = (card, label) => {
+    const item = control(card, label);
+    assert.ok(item, label);
+    return { ...button, customId: item.custom_id };
+  };
+  const press = (card, label, player = upheld) => interact(click(card, label), player);
+  const cases = async (player = upheld) => press(await interact(input, player), '居民與案件', player);
+  const inquiry = async (player = upheld) => press(await cases(player), '查看封記盤查', player);
+  const guild = async (player = upheld) => press(await cases(player), '商會櫃檯', player);
+  const market = async (player = upheld) => press(await interact(input, player), '去市集', player);
+  const receipt = card => card.content.match(/收據 #\d+/)?.[0];
+
+  for (const player of [upheld, legal]) {
+    completeTutorial(game, player);
+    for (const action of ['case-accept', 'case-witness', 'case-evidence']) assert.ok(act(action, player).receipt);
+  }
+  now += dayLength;
+  assert.ok(act('case-report', legal).receipt);
+  const legalClosed = read(legal);
+  const legalRevisit = await press(await cases(legal), revisitLabel, legal);
+  assert.match(legalRevisit.content, /多虧你把錢袋送回來/);
+  assert.match(legalRevisit.content, /啵啵好感\*\*　1/);
+  assert.equal(legalClosed.profile.standing, undefined);
+  assert.equal(control(legalRevisit, returnLabel), undefined);
+  assert.equal(act(recover, legal).receipt, undefined);
+  assert.deepEqual(read(legal), legalClosed);
+
+  for (const action of ['case-black-market-confirm', 'case-inquiry-rumor', 'case-inquiry-testimony', 'case-inquiry-evidence',
+    'case-inquiry-check', 'case-inquiry-defense']) assert.ok(act(action).receipt);
+  const defended = read();
+  assert.equal(defended.profile.purseSocialEffects, undefined);
+  assert.doesNotMatch((await market()).content, /啵啵提高警戒/);
+  assert.doesNotMatch((await guild()).content, /商會邀請/);
+  assert.equal(control(await cases(), revisitLabel), undefined);
+  assert.equal(control(await inquiry(), recoveryLabel), undefined);
+  assert.match(act(recover).notice, /裁決後才可辦理補救/);
+  assert.equal(act(giveBack).receipt, undefined);
+  assert.deepEqual(read(), defended);
+  assert.ok(act('case-inquiry-verdict').receipt);
+  const legacy = read();
+  assert.equal(legacy.profile.purseCase.sealInquiry.remedy, undefined);
+
+  game.close();
+  const db = new DatabaseSync(file);
+  const alternate = structuredClone(defended.profile);
+  alternate.purseCase.sealInquiry.evidence.transferDay = '2026-12-20';
+  db.prepare('INSERT INTO saves (player, version, profile) VALUES (?, ?, ?)').run(insufficient, defended.version, JSON.stringify(alternate));
+  db.close();
+  game = reopen();
+  assert.deepEqual(read(), legacy);
+  assert.ok(act('case-inquiry-verdict', insufficient).receipt);
+  assert.match((await press(await cases(insufficient), revisitLabel, insufficient)).content, /守衛說證據不足/);
+  assert.match((await guild(insufficient)).content, /青線封記案維持原有聲望/);
+  assert.doesNotMatch((await market(insufficient)).content, /啵啵提高警戒/);
+  const cautious = await market();
+  assert.match(cautious.content, /啵啵提高警戒.*逐筆核對/);
+  assert.ok(control(cautious, '買麵包 · −4 銀'));
+  assert.match((await guild()).content, /商會聲望\*\*　-1[\s\S]*照常收件/);
+  let card = await press(await cases(), revisitLabel);
+  assert.match(card.content, /守衛跟我說了交割的事/);
+  assert.equal(control(card, returnLabel), undefined);
+  assert.match(act(giveBack).notice, /先向掮客取回/);
+  assert.deepEqual(read(), legacy);
+
+  card = await press(card, '查看拓片去向');
+  const recoverEvent = click(card, recoveryLabel);
+  assert.equal(await interact(recoverEvent, legal), undefined);
+  card = await interact(recoverEvent);
+  const pickupReceipt = receipt(card);
+  assert.ok(pickupReceipt);
+  assert.match(card.content, /從黑市掮客取回，由你代管/);
+  const recovered = read();
+  const { blackMarket, sealInquiry, ...restOfCase } = legacy.profile.purseCase;
+  const stamp = { day: recovered.day, event: blackMarket.event, transferDay: blackMarket.day };
+  const pickup = { ...stamp, from: blackMarket.destination, to: '旅人代管' };
+  assert.deepEqual(recovered.profile, { ...legacy.profile, purseCase: { ...restOfCase, blackMarket,
+    sealInquiry: { ...sealInquiry, remedy: { recovered: pickup } } } });
+  assert.doesNotMatch((await guild()).content, /商會邀請/);
+  assert.equal(act(recover).receipt, undefined);
+
+  game.close();
+  now++;
+  game = reopen();
+  assert.notEqual(read().day, recovered.day);
+  card = await interact(recoverEvent);
+  assert.equal(receipt(card), pickupReceipt);
+  assert.deepEqual(read().profile, recovered.profile);
+  assert.equal(read().version, recovered.version);
+  const returnEvent = click(await press(card, revisitLabel), returnLabel);
+  card = await interact(returnEvent);
+  assert.match(card.content, /今天這張紙是你帶回來的，我也記得/);
+  assert.equal(control(card, returnLabel), undefined);
+  const returnReceipt = receipt(card);
+  const returned = read();
+  assert.ok(returnReceipt);
+  const giveBackRecord = { ...stamp, day: returned.day, from: pickup.to, to: '啵啵' };
+  assert.deepEqual(returned.profile, { ...legacy.profile, standing: { guild: 0 }, residentAffinity: { bobo: 1 },
+    purseSocialEffects: { confirmedTrade: legacy.day, remedyReturned: returned.day }, purseCase: { ...restOfCase, blackMarket,
+    sealInquiry: { ...sealInquiry, remedy: { recovered: pickup, returned: giveBackRecord } } } });
+  assert.match((await market()).content, /啵啵的警戒已解除/);
+  const invitation = await guild();
+  assert.match(invitation.content, /商會聲望\*\*　0[\s\S]*商會邀請/);
+  assert.ok(control(await press(invitation, '查看本週傳聞'), '商會櫃檯'));
+
+  card = await press(await inquiry(insufficient), recoveryLabel, insufficient);
+  card = await press(await press(card, revisitLabel, insufficient), returnLabel, insufficient);
+  assert.match(card.content, /守衛沒能查清當晚的事.*今天你把這張紙送回來/);
+  assert.equal(read(insufficient).profile.purseCase.sealInquiry.verdict.outcome, 'insufficient');
+  assert.equal(read(insufficient).profile.standing.guild, 1);
+
+  game.close();
+  now += dayLength;
+  game = reopen();
+  assert.equal(receipt(await interact(returnEvent)), returnReceipt);
+  assert.deepEqual(read().profile, returned.profile);
+  assert.equal(read().version, returned.version);
+  assert.match((await inquiry()).content, /補救完成.*已交還啵啵/);
+  for (const action of [recover, giveBack, 'case-report', 'case-black-market-confirm']) assert.equal(act(action).receipt, undefined);
+  assert.equal(game.receipts(upheld).filter(item => item.silver === 52).length, 1);
+  assert.equal(game.receipts(upheld).filter(item => item.silver === -18).length, 1);
+  for (const action of ['life-gather', 'buy-bread', 'honey-boat', 'honey-slip', 'honey-report']) assert.ok(act(action).receipt);
+  now += dayLength;
+  const issue = game.exchange().issue.id;
+  for (const step of ['witness', 'proof', 'guild']) assert.ok(act(`news-${step}-${issue}`).receipt);
+  assert.equal(read().profile.standing.guild, 1);
+  assert.equal(read().profile.residentAffinity.bobo, 1);
+  assert.deepEqual(read(legal).profile, legalClosed.profile);
+});
+
+test('the NPC purse theft can resume an old case, requires its own evidence and settles once', async t => {
+  const directory = mkdtempSync(join(tmpdir(), 'duskbell-purse-theft-'));
+  const file = join(directory, 'test.sqlite');
+  const dayLength = 86_400_000;
+  let now = Date.parse('2026-12-28T04:59:59.999+08:00');
+  const reopen = () => openGame(file, () => now);
+  let game = reopen();
+  t.after(() => {
+    game.close();
+    rmSync(directory, { recursive: true });
+  });
+
+  const thief = '42';
+  const legal = '43';
+  const offer = '查看偷竊選項';
+  const take = 'case-theft-confirm';
+  const ruling = 'case-inquiry-verdict';
+  const restore = 'case-remedy-return';
+  const read = (player = thief) => game.read(player);
+  const act = (action, player = thief) => game.apply(player, read(player).version, action, read(player).day);
+  const interact = (event = input, player = thief) => respond({ ...event, user: { id: player } }, app, scope, game);
+  const control = (card, label) => card.components.flatMap(row => row.components).find(item => item.label === label);
+  const click = (card, label) => {
+    const item = control(card, label);
+    assert.ok(item, label);
+    return { ...button, customId: item.custom_id };
+  };
+  const press = (card, label, player = thief) => interact(click(card, label), player);
+  const receipt = card => card.content.match(/收據 #\d+/)?.[0];
+
+  completeTutorial(game, thief);
+  completeTutorial(game, legal);
+  let card = await press(await interact(), '居民與案件');
+  assert.equal(control(card, offer), undefined);
+  assert.equal(act(take).receipt, undefined);
+  card = await press(card, '接下尋袋委託');
+  card = await press(card, '檢查櫃檯物證');
+  assert.equal(control(card, offer), undefined);
+  assert.match(act(take).notice, /位置和歸屬/);
+  await press(card, '問船夫證詞');
+  for (const action of ['case-accept', 'case-witness', 'case-evidence']) assert.ok(act(action, legal).receipt);
+  const legacy = read();
+  const other = read(legal);
+  assert.equal(legacy.profile.purseCase.theft, undefined);
+  game.close();
+  game = reopen();
+
+  card = await press(await interact(), '繼續查案');
+  card = await press(card, offer);
+  assert.match(card.content, /啵啵的事件物品[\s\S]*原委託的報酬不再發放/);
+  assert.match(card.content, /申辯前不扣款[\s\S]*今日為 18 銀[\s\S]*最多扣現金餘額/);
+  assert.match(card.content, /可免費交還原錢袋/);
+  assert.deepEqual(read(), legacy);
+  const stale = click(card, '確認擅取錢袋');
+  assert.equal(await interact(stale, legal), undefined);
+  assert.ok(control(await press(card, '回到案件'), offer));
+  now++;
+  const newDay = read();
+  card = await interact(stale);
+  assert.match(card.content, /確認卡已跨日/);
+  assert.deepEqual(read(), newDay);
+  const takeEvent = click(card, '確認擅取錢袋');
+  card = await interact(takeEvent);
+  const takeReceipt = receipt(card);
+  assert.ok(takeReceipt);
+  assert.match(card.content, /青線錢袋失竊盤查/);
+  const taken = read();
+  const transfer = { event: 'green-purse-theft', item: '青線錢袋', owner: '啵啵', source: '啵啵的櫃檯底下',
+    destination: '旅人代管', location: '啵啵的雜貨店', witnessScope: '櫃檯旁歸還麻繩的船夫', day: taken.day };
+  assert.deepEqual(taken.profile, { ...legacy.profile, purseCase: { ...legacy.profile.purseCase, theft: transfer } });
+  assert.deepEqual(read(legal).profile, other.profile);
+  assert.equal(act('case-report').receipt, undefined);
+  assert.equal(act('case-black-market-confirm').receipt, undefined);
+  assert.equal(act(restore).receipt, undefined);
+  assert.equal(act('case-inquiry-check').receipt, undefined);
+  const lawful = act('case-report', legal);
+  assert.equal(lawful.receipt.silver, 30);
+  assert.equal(lawful.profile.purseCase.theft, undefined);
+  const lawfulCase = await press(await interact(input, legal), '居民與案件', legal);
+  assert.equal(control(lawfulCase, offer), undefined);
+  assert.equal(act(take, legal).receipt, undefined);
+
+  card = await press(card, '聽錢袋失竊傳聞 · 免費');
+  assert.match(act('case-inquiry-check').notice, /同一起失竊/);
+  card = await press(card, '問船夫看見誰帶走錢袋 · 查證 1 次');
+  assert.equal(control(card, '請守衛核對證據'), undefined);
+  assert.match(act('case-inquiry-check').notice, /證詞與物證都要核對/);
+  card = await press(card, '請守衛核對持有的錢袋 · 查證 1 次');
+  assert.match(card.content, /證詞｜船夫的失竊證詞[\s\S]*物證｜守衛的封記核對單/);
+  card = await press(card, '請守衛核對證據');
+  assert.match(card.content, /通緝 · 待申辯/);
+  assert.equal(act(ruling).receipt, undefined);
+  assert.equal(read().profile.balance, taken.profile.balance);
+  card = await press(card, '提交書面申辯');
+  const verdictEvent = click(card, '確認守衛裁決 · 實扣 18 銀');
+  card = await interact(verdictEvent);
+  const verdictReceipt = receipt(card);
+  assert.ok(verdictReceipt);
+  assert.match(card.content, /錢袋失竊成立.*船夫的目擊與封記核對單/);
+  const convicted = read();
+  assert.equal(convicted.profile.balance, taken.profile.balance - 18);
+  assert.equal(convicted.profile.purseCase.closedDay, undefined);
+  assert.equal(convicted.profile.purseCase.sealInquiry.verdict.event, transfer.event);
+
+  const returnEvent = click(await press(card, '回訪啵啵'), '把原錢袋交還啵啵');
+  card = await interact(returnEvent);
+  const returnedReceipt = receipt(card);
+  assert.ok(returnedReceipt);
+  const returned = read();
+  assert.equal(returned.profile.purseCase.closedDay, returned.day);
+  assert.deepEqual(returned.profile.purseCase.sealInquiry.remedy.returned, { day: returned.day, event: transfer.event,
+    transferDay: transfer.day, from: transfer.destination, to: '啵啵' });
+  for (const key of ['balance', 'materials', 'experience', 'reportDay', 'standing', 'residentAffinity']) {
+    assert.deepEqual(returned.profile[key], convicted.profile[key], key);
+  }
+
+  game.close();
+  now += dayLength;
+  game = reopen();
+  for (const [event, original] of [[takeEvent, takeReceipt], [verdictEvent, verdictReceipt], [returnEvent, returnedReceipt]]) {
+    const replay = await interact(event);
+    assert.match(replay.content, /已處理/);
+    assert.equal(receipt(replay), original);
+  }
+  assert.equal(read().version, returned.version);
+  assert.deepEqual(read().profile, returned.profile);
+  for (const action of [take, ruling, restore, 'case-report', 'case-black-market-confirm']) assert.equal(act(action).receipt, undefined);
+  assert.equal(game.receipts(thief).filter(item => item.label.includes('青線錢袋失竊裁決')).length, 1);
+  assert.deepEqual(read(legal).profile, lawful.profile);
+  assert.equal(control(await press(await interact(input, legal), '居民與案件', legal), offer), undefined);
+  for (const action of ['life-gather', 'buy-bread', 'honey-boat', 'honey-slip', 'honey-report']) assert.ok(act(action).receipt);
 });
 
 test('the private red-heart journal links exploration, ordered reading and free re-reading', async t => {

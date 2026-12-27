@@ -3,6 +3,7 @@ import { lifeJobs } from './life.js';
 import { dailyInvestigations, investigate, investigationsUsed } from './residents.js';
 import { reports } from './gazette-stories.js';
 import { contracts } from './exchange.js';
+import { adjustFactionStanding } from './faction-standing.js';
 
 export const newsAction = /^news-(witness|proof|note|press|guild)-(\d{4}-\d{2}-\d{2})$/;
 const factions = { press: '街坊', guild: '商會' };
@@ -31,7 +32,7 @@ export function advanceNews(profile, action, day, tariff, current) {
     return investigate(profile, day, update({ [step]: day }), title + story[step]);
   }
   if (!file.witness || !file.proof) return;
-  const standing = { ...profile.standing, [step]: (profile.standing?.[step] ?? 0) + 1 };
+  const standing = adjustFactionStanding(profile, step, 1);
   return settleCommission({ ...profile, ...update({ closed: day, sent: step }), standing }, day,
     `${title}交給${factions[step]}，聲望 +1`, tariff);
 }

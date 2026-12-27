@@ -12,11 +12,16 @@ import { answerNote } from './field-notes.js';
 import { successfulExpeditions, switchWish } from './relics.js';
 import { wearTitle } from './achievements.js';
 import { advanceHoney } from './honey.js';
+import { advanceTheaterDelivery } from './theater-delivery.js';
+import { advanceGuildLedger } from './guild-ledger.js';
+import { advancePropRoom } from './prop-room.js';
+import { advanceLanternReport } from './lantern-report.js';
 import { chooseWalk } from './town-walks.js';
 import { chooseEncounter } from './encounters.js';
 import { openExchange, orderDetails, setReminder } from './exchange.js';
 import { advanceNews } from './gazette.js';
 import { restoreBattleRecord } from './battle-recovery.js';
+import { reconcilePurseStanding } from './faction-standing.js';
 
 function advanceGame({ profile, day, quote, tariff }, action, value, random, board) {
   if (action.startsWith('trade-')) return orderDetails(profile, board(), action);
@@ -26,7 +31,11 @@ function advanceGame({ profile, day, quote, tariff }, action, value, random, boa
   if (action.startsWith('walk-')) return chooseWalk(profile, action);
   if (action.startsWith('wish-')) return switchWish(profile, action, day);
   if (action.startsWith('title-')) return wearTitle(profile, action);
-  if (action.startsWith('honey-')) return advanceHoney(profile, action, day, tariff);
+  if (action.startsWith('honey-')) return advanceHoney(profile, action, day, tariff, value);
+  if (action.startsWith('cargo-')) return advanceTheaterDelivery(profile, action, day, tariff, value, random);
+  if (action.startsWith('guild-')) return advanceGuildLedger(profile, action, day, tariff, value, random);
+  if (action.startsWith('prop-room-')) return advancePropRoom(profile, action, day, tariff, value, random);
+  if (action.startsWith('lantern-report-')) return advanceLanternReport(profile, action, day, tariff, value, random);
   if (action.startsWith('note-')) return answerNote(profile, action);
   if (action.startsWith('build-')) return advanceCharacter(profile, action);
   if (action.startsWith('show-')) return advanceTheater(profile, action, day, value);
@@ -124,7 +133,7 @@ export function openGame(filename, now = Date.now, random = Math.random) {
       // Earlier research caps could hide additional clears before visits were saved.
       profile.successfulTrips = Math.max(successfulExpeditions(profile), historicalClears.get(player).total);
     }
-    return { day, tariff, quote: marketQuote(day, tariff), version: row?.version ?? 0, profile };
+    return { day, tariff, quote: marketQuote(day, tariff), version: row?.version ?? 0, profile: reconcilePurseStanding(profile) };
   }
 
   function apply(player, expectedVersion, action, value) {
@@ -143,10 +152,11 @@ export function openGame(filename, now = Date.now, random = Math.random) {
         const next = advanceGame(state, action, value, random, () => readBoard(timestamp));
         if (next?.profile) {
           const version = state.version + 1;
-          save.run(player, version, JSON.stringify(next.profile));
+          const profile = reconcilePurseStanding(next.profile);
+          save.run(player, version, JSON.stringify(profile));
           const receipt = writeReceipt.get(player, expectedVersion, action, choice ?? '', state.day,
-            next.label, next.silver, next.profile.balance ?? null);
-          result = { ...state, version, profile: next.profile, receipt };
+            next.label, next.silver, profile.balance ?? null);
+          result = { ...state, version, profile, receipt };
         } else if (next?.notice) {
           result = { ...state, notice: next.notice };
         }

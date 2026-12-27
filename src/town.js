@@ -5,20 +5,22 @@ import { cardArt } from './card-art.js';
 import { framedReply } from './card-frame.js';
 import { courts } from './courts.js';
 import { companions } from './companion-stories.js';
-import { isPetTalk } from './companions.js';
 import { attributes } from './character.js';
 import { professions } from './professions.js';
-import { confirmBlackMarket } from './residents.js';
+import { confirmBlackMarket, confirmPurseTheft, recoverSeal, returnSeal } from './residents.js';
+import { confirmHoneyDisguise, correctHoneyRegister } from './honey.js';
+import { confirmGuildBribe, withdrawGuildRequest } from './guild-ledger.js';
+import { amendPropRoomRegister, confirmPropRoomEntry } from './prop-room.js';
+import { confirmLanternLie, correctLanternReport } from './lantern-report.js';
 import { chapters } from './achievements.js';
 import { districts } from './street-stories.js';
 import { streetScene } from './town-walks.js';
 import { encounters } from './encounters.js';
 import { unlockedNotes } from './field-notes.js';
 import { activeExpedition, avatars } from './first-night.js';
-import { isMarketSale } from './market.js';
 import { contracts, orderPattern, reminderPattern } from './exchange.js';
 import { newsAction } from './gazette.js';
-import { cardPrefix, renderCard } from './town-card.js';
+import { actionUsesDay, cardPrefix, renderCard } from './town-card.js';
 
 export function readScope(env) {
   const guildId = env.DUSKBELL_GUILD_ID?.trim();
@@ -38,7 +40,19 @@ export function checkIdentity(expected, actual) {
 
 const pages = new Set(['home', 'bag', 'market', 'red-heart', 'life', 'produce', 'housing', 'residents', 'story', 'story-ending']);
 pages.add('black-market');
+pages.add('purse-theft');
 pages.add('seal-inquiry');
+pages.add('purse-revisit');
+pages.add('prop-room');
+pages.add('prop-room-sneak');
+pages.add('prop-room-inquiry');
+pages.add('lantern-report');
+pages.add('lantern-report-lie');
+pages.add('lantern-report-inquiry');
+pages.add('guild');
+pages.add('guild-ledger');
+pages.add('guild-bribe');
+pages.add('guild-bribe-inquiry');
 pages.add('tombs');
 pages.add('finale');
 pages.add('dinner');
@@ -49,6 +63,10 @@ pages.add('profession');
 pages.add('attributes');
 pages.add('notes');
 pages.add('honey');
+pages.add('honey-disguise');
+pages.add('honey-inquiry');
+pages.add('cargo');
+pages.add('cargo-inquiry');
 pages.add('trail');
 pages.add('shelf');
 pages.add('mirror');
@@ -105,9 +123,7 @@ export async function respond(interaction, appId, { guildId, channelId }, game) 
   const [owner, rawVersion, cardAction, cardDay, extra] = interaction.customId.slice(cardPrefix.length).split(':');
   const version = Number(rawVersion);
   if (owner !== player || extra !== undefined || !/^\d+$/.test(rawVersion ?? '') || !Number.isSafeInteger(version)) return;
-  if (cardDay !== undefined && (!(isMarketSale(cardAction) || isPetTalk(cardAction) || cardAction === confirmBlackMarket ||
-      cardAction.startsWith('show-') || cardAction.startsWith('heart-enter')) ||
-      !/^\d{4}-\d{2}-\d{2}$/.test(cardDay))) return;
+  if (cardDay !== undefined && (!actionUsesDay(cardAction) || !/^\d{4}-\d{2}-\d{2}$/.test(cardDay))) return;
 
   let action = cardAction;
   let value = cardDay;
@@ -175,7 +191,9 @@ export async function respond(interaction, appId, { guildId, channelId }, game) 
     } else if (!townActions.has(action) && !marketActions.has(action) &&
       !action?.startsWith('heart-') && !action?.startsWith('life-') && !action?.startsWith('case-') &&
       !action?.startsWith('story-') && !action?.startsWith('pet-') && !action?.startsWith('show-') &&
-      !action?.startsWith('build-') && !action?.startsWith('note-') && !action?.startsWith('honey-') && !/^title-[a-z]+-off$/.test(action) &&
+      !action?.startsWith('build-') && !action?.startsWith('note-') && !action?.startsWith('honey-') && !action?.startsWith('cargo-') &&
+      !action?.startsWith('guild-') && !action?.startsWith('prop-room-') && !action?.startsWith('lantern-report-') &&
+      !/^title-[a-z]+-off$/.test(action) &&
       !/^house-upgrade-[2-5]$/.test(action)) return;
   } else if (interaction.isStringSelectMenu() && /^entries-[a-z]+$/.test(action)) {
     const key = action.slice(8);
@@ -247,6 +265,24 @@ export async function respond(interaction, appId, { guildId, channelId }, game) 
   if (action.startsWith('recall-')) page = action.replace('recall-', 'chronicle-').slice(0, -2);
   if (action.startsWith('walk-')) page = action.replace('walk-', 'street-').slice(0, -2);
   if (action.startsWith('honey-')) page = 'honey';
+  if (action.startsWith('honey-inquiry-') || action === correctHoneyRegister) page = 'honey-inquiry';
+  if (action === confirmHoneyDisguise) page = result.receipt ? 'honey-inquiry' : 'honey-disguise';
+  if (action.startsWith('cargo-')) page = action.startsWith('cargo-inquiry-') || action === 'cargo-remedy' ? 'cargo-inquiry' : 'cargo';
+  if (action === 'guild-ledger-read') page = 'guild-ledger';
+  if (action === confirmGuildBribe) {
+    page = 'guild-bribe';
+    if (result.receipt) {
+      const caught = result.profile.guildLedger.attempt.outcome === 'caught';
+      page = caught ? 'guild-bribe-inquiry' : 'guild-ledger';
+    }
+  }
+  if (action.startsWith('guild-bribe-inquiry-') || action === withdrawGuildRequest) page = 'guild-bribe-inquiry';
+  if (action === 'prop-room-escorted') page = 'prop-room';
+  if (action.startsWith('prop-room-inquiry-') || action === amendPropRoomRegister) page = 'prop-room-inquiry';
+  if (action === confirmPropRoomEntry) page = result.receipt ? 'prop-room' : 'prop-room-sneak';
+  if (action === 'lantern-report-truth') page = 'lantern-report';
+  if (action.startsWith('lantern-report-inquiry-') || action === correctLanternReport) page = 'lantern-report-inquiry';
+  if (action === confirmLanternLie) page = result.receipt ? 'lantern-report' : 'lantern-report-lie';
   if (action.startsWith('title-') && Object.hasOwn(chapters, action.split('-')[1])) page = `marks-${action.split('-')[1]}`;
   if (action.startsWith('wish-')) page = `album-${action.split('-')[1]}`;
   if (marketActions.has(action)) page = 'market';
@@ -254,8 +290,10 @@ export async function respond(interaction, appId, { guildId, channelId }, game) 
   if (action.startsWith('life-')) page = action.startsWith('life-sell-') ? 'produce' : 'life';
   if (action.startsWith('house-')) page = 'housing';
   if (action.startsWith('case-')) page = 'residents';
-  if (action.startsWith('case-inquiry-')) page = 'seal-inquiry';
+  if (action.startsWith('case-inquiry-') || action === recoverSeal) page = 'seal-inquiry';
+  if (action === returnSeal) page = 'purse-revisit';
   if (action === confirmBlackMarket && !result.receipt) page = 'black-market';
+  if (action === confirmPurseTheft) page = result.receipt ? 'seal-inquiry' : 'purse-theft';
   if (action.startsWith('pet-')) page = `friend-${action.split('-')[1]}`;
   if (action.startsWith('show-')) page = 'theater';
   if (action.startsWith('build-')) page = 'character';

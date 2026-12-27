@@ -7,6 +7,7 @@ export const attributes = {
   strength: '力量', agility: '敏捷', vitality: '體質', intellect: '智力',
   sense: '感知', charm: '魅力', will: '意志', luck: '幸運'
 };
+export const negotiationThreshold = 28;
 const attributeUses = {
   strength: '與敏捷合計提高王陵攻擊傷害。',
   agility: '與力量合計提高王陵攻擊傷害。',
@@ -111,7 +112,7 @@ export function expeditionBonuses(profile) {
     health: Math.min(8, Math.floor((v.vitality + v.will - 20) / 2)),
     healing: Math.min(3, Math.floor((v.intellect + v.luck - 20) / 4)),
     hint: v.sense + v.intellect >= 24,
-    negotiate: v.charm + v.luck >= 28
+    negotiate: v.charm + v.luck >= negotiationThreshold
   };
 }
 

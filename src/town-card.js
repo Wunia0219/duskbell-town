@@ -6,6 +6,10 @@ import { dailyLifeActions, lifeJobs, lifeProducts, lifeState, masteryLimit } fro
 import { isMarketSale } from './market.js';
 import { exchangeScene } from './exchange.js';
 import { newsScene } from './gazette.js';
+import { boboCautionLine, guildLines } from './faction-standing.js';
+import { canOpenGuildLedger, guildLedgerActionUsesDay, guildLedgerScene } from './guild-ledger.js';
+import { canOpenPropRoom, propRoomActionUsesDay, propRoomScene } from './prop-room.js';
+import { canOpenLanternReport, lanternReportActionUsesDay, lanternReportScene } from './lantern-report.js';
 import { travelBook } from './travel-book.js';
 import { breadHealing, combatTurn, maxHealth, salveHealing } from './red-heart.js';
 import { availableProfessionResponse } from './professions.js';
@@ -17,7 +21,7 @@ import { crownClueResearch, crownResearch, nextRedHeartAct, redHeartActs,
 import { canDine, courts, courtProgress, hasFourCrowns, hasStorybook, roomFor } from './courts.js';
 import { alternateEndings, branches } from './alternate-endings.js';
 import { discoveries } from './investigation.js';
-import { confirmBlackMarket, residentScene, sealInquiryScene } from './residents.js';
+import { confirmBlackMarket, confirmPurseTheft, confirmSealVerdict, purseInquiryScene, purseRevisitScene, residentScene } from './residents.js';
 import { companions } from './companion-stories.js';
 import { availableSkills, companionScene, isPetTalk } from './companions.js';
 import { program, theaterScene } from './theater.js';
@@ -28,7 +32,8 @@ import { fieldScene, unlockedNotes } from './field-notes.js';
 import { album, crownTrips, wishLine } from './relics.js';
 import { itinerary, visitPage } from './itinerary.js';
 import { achievementPage, chapters } from './achievements.js';
-import { honeyScene } from './honey.js';
+import { confirmHoneyDisguise, confirmHoneyVerdict, honeyScene } from './honey.js';
+import { canOpenTheaterDelivery, cargoActionUsesDay, theaterDeliveryScene } from './theater-delivery.js';
 import { walkIndex, streetScene } from './town-walks.js';
 import { districts } from './street-stories.js';
 import { encounters, trailScene, encounterBook } from './encounters.js';
@@ -262,12 +267,17 @@ function journal(profile, page) {
   return { lines, actions, revisit, prefix, scene, replies: act ? undefined : replies, reply };
 }
 
+export function actionUsesDay(action) {
+  return isMarketSale(action) || isPetTalk(action) || action === confirmBlackMarket || action === confirmPurseTheft ||
+    action === confirmSealVerdict || action === confirmHoneyDisguise || action === confirmHoneyVerdict ||
+    cargoActionUsesDay(action) || guildLedgerActionUsesDay(action) || propRoomActionUsesDay(action) || lanternReportActionUsesDay(action) ||
+    action.startsWith('show-') || action.startsWith('heart-enter');
+}
+
 export function renderCard(player, state, page = 'home', history = [], preview) {
   const { day, quote, tariff = prices, profile, version, receipt, notice } = state;
   const id = action => {
-    const dated = isMarketSale(action) || isPetTalk(action) || action === confirmBlackMarket ||
-      action.startsWith('show-') || action.startsWith('heart-enter');
-    return `${cardPrefix}${player}:${version}:${action}${dated ? `:${day}` : ''}`;
+    return `${cardPrefix}${player}:${version}:${action}${actionUsesDay(action) ? `:${day}` : ''}`;
   };
   const button = (action, label, style = ButtonStyle.Primary) => ({
     type: ComponentType.Button, style, custom_id: id(action), label, ...buttonIcon(action)
@@ -398,7 +408,17 @@ export function renderCard(player, state, page = 'home', history = [], preview) 
     if (scene.past) archive.push(secondary('gazette', '回本期週報'));
     if (archive.length) components.push(row(...archive));
     components.push(row(secondary(`quotes-${scene.subject}`, '看最新行情'), secondary('life', '去生活'),
-      secondary('residents', '居民與案件'), secondary('home', '回到城鎮')));
+      secondary('residents', '居民與案件'), secondary('guild', '商會櫃檯'), secondary('home', '回到城鎮')));
+  } else if (page === 'guild' && inTown) {
+    lines.push(...guildLines(profile));
+    const links = [secondary('gazette', '查看本週傳聞'), secondary('residents', '居民與案件')];
+    if (canOpenGuildLedger(profile)) links.push(secondary('guild-ledger', '調閱商會補運簿'));
+    components.push(row(...links));
+  } else if ((page === 'guild-ledger' || page === 'guild-bribe' || page === 'guild-bribe-inquiry') && inTown) {
+    const scene = guildLedgerScene(profile, day, tariff, page);
+    lines.push(...scene.lines);
+    if (scene.actions.length) components.push(row(...scene.actions.map(([action, label]) => button(action, label))));
+    components.push(row(page === 'guild-ledger' ? secondary('guild', '回到商會櫃檯') : secondary('guild-ledger', '回到補運簿')));
   } else if (page === 'exchange' && inTown && state.board) {
     const scene = exchangeScene(state.board, preview, profile, state.pending);
     lines.push(...scene.lines);
@@ -418,6 +438,8 @@ export function renderCard(player, state, page = 'home', history = [], preview) 
     lines.push('### 啵啵的雜貨店', `黑麥麵包 ${prices.bread} 銀／份　｜　火把 ${prices.torch} 銀／份`,
       `普通材料收購 ${quote.material} 銀／份　｜　台灣時間每日 05:00 更新`,
       `背包　黑麥麵包 ×${profile.bread}　火把 ×${profile.torch}　普通材料 ×${profile.materials}`);
+    const caution = boboCautionLine(profile);
+    if (caution) lines.push(caution);
     components.push(row(button('buy-bread', `買麵包 · −${prices.bread} 銀`),
       button('buy-torch', `買火把 · −${prices.torch} 銀`)));
     if (profile.materials) {
@@ -486,13 +508,43 @@ export function renderCard(player, state, page = 'home', history = [], preview) 
       } else lines.push(`還差 ${(next.price - profile.balance).toLocaleString('en-US')} 銀。`);
     }
     components.push(row(secondary('market', '去市集'), secondary('home', '回到城鎮')));
-  } else if (page === 'honey' && inTown) {
-    const scene = honeyScene(profile, day, tariff);
+  } else if ((page === 'honey' || page === 'honey-disguise' || page === 'honey-inquiry') && inTown) {
+    const scene = honeyScene(profile, day, tariff, page);
     art.scene = 'theater';
     lines.push(...scene.lines);
-    for (const [action, label] of scene.actions) components.push(row(button(action, label)));
-    components.push(row(secondary('notes', '生活手記'), secondary('theater', '愚者之夜'), secondary('quotes-frog', '王冠蛙行情')));
-    components.push(row(secondary('residents', '居民與案件'), secondary('home', '回到城鎮')));
+    if (page === 'honey') {
+      for (const [action, label] of scene.actions) components.push(row(button(action, label)));
+      const links = [secondary('notes', '生活手記'), secondary('theater', '愚者之夜'), secondary('quotes-frog', '王冠蛙行情')];
+      if (scene.followup) links.push(secondary(...scene.followup));
+      if (canOpenTheaterDelivery(profile)) links.push(secondary('cargo', '查看紙王冠補運'));
+      components.push(row(...links));
+      const back = [secondary('residents', '居民與案件'), secondary('home', '回到城鎮')];
+      if (canOpenPropRoom(profile)) back.unshift(secondary('prop-room', '查看劇院道具庫'));
+      components.push(row(...back));
+    } else {
+      if (scene.actions.length) components.push(row(...scene.actions.map(([action, label]) => button(action, label))));
+      components.push(row(secondary('honey', '回到劇院貨單')));
+    }
+  } else if ((page === 'cargo' || page === 'cargo-inquiry') && inTown) {
+    const scene = theaterDeliveryScene(profile, day, tariff, page);
+    art.scene = 'theater';
+    lines.push(...scene.lines);
+    if (scene.actions.length) components.push(row(...scene.actions.map(([action, label]) => button(action, label))));
+    components.push(row(page === 'cargo-inquiry' ? secondary('cargo', '回到補運') : secondary('honey', '回到劇院貨單')));
+  } else if ((page === 'prop-room' || page === 'prop-room-sneak' || page === 'prop-room-inquiry') && inTown) {
+    const scene = propRoomScene(profile, day, tariff, page);
+    art.scene = 'theater';
+    lines.push(...scene.lines);
+    if (scene.actions.length) components.push(row(...scene.actions.map(([action, label]) => button(action, label))));
+    const back = [page === 'prop-room' ? secondary('theater', '回到劇院') : secondary('prop-room', '回到庫房入口')];
+    if (page === 'prop-room' && canOpenLanternReport(profile)) back.unshift(secondary('lantern-report', '回報三號燈籠'));
+    components.push(row(...back));
+  } else if ((page === 'lantern-report' || page === 'lantern-report-lie' || page === 'lantern-report-inquiry') && inTown) {
+    const scene = lanternReportScene(profile, day, tariff, page);
+    art.scene = 'theater';
+    lines.push(...scene.lines);
+    if (scene.actions.length) components.push(row(...scene.actions.map(([action, label]) => button(action, label))));
+    components.push(row(page === 'lantern-report' ? secondary('prop-room', '回到道具庫') : secondary('lantern-report', '回到交班櫃檯')));
   } else if (inTown && page.startsWith('street-') && Object.hasOwn(districts, page.split('-')[1])) {
     const [, key, selected] = page.split('-');
     const scene = streetScene(profile, key, selected);
@@ -506,8 +558,15 @@ export function renderCard(player, state, page = 'home', history = [], preview) 
       .map(([id, label]) => ({ ...secondary(`street-${id}`, label), disabled: key === id }));
     components.push(row(...routes.slice(0, 2)), row(...routes.slice(2)));
     components.push(row(secondary('residents', '居民與案件'), secondary('home', '回到城鎮')));
-  } else if ((page === 'residents' || page === 'black-market' || page === 'seal-inquiry') && inTown) {
-    const scene = page === 'seal-inquiry' ? sealInquiryScene(profile, day) : residentScene(profile, day, tariff, page);
+  } else if (page === 'purse-revisit' && inTown) {
+    const scene = purseRevisitScene(profile);
+    lines.push(...scene.lines, `**啵啵好感**　${profile.residentAffinity?.bobo ?? 0}`);
+    const caution = boboCautionLine(profile);
+    if (caution) lines.push(caution);
+    if (scene.actions.length) components.push(row(...scene.actions.map(([action, label]) => button(action, label))));
+    components.push(row(secondary('residents', '回到案件'), secondary('market', '回到市集')));
+  } else if ((page === 'residents' || page === 'black-market' || page === 'purse-theft' || page === 'seal-inquiry') && inTown) {
+    const scene = page === 'seal-inquiry' ? purseInquiryScene(profile, day, tariff) : residentScene(profile, day, tariff, page);
     lines.push(...scene.lines);
     if (scene.actions.length) components.push(row(...scene.actions.map(([action, label]) => button(action, label))));
     if (page !== 'residents') components.push(row(secondary('residents', '回到案件')));
@@ -516,7 +575,7 @@ export function renderCard(player, state, page = 'home', history = [], preview) 
       const cases = Number(Boolean(profile.purseCase?.closedDay)) + Number(Boolean(profile.honey?.closed));
       lines.push(`**城鎮奇遇**　${walks.count + cases}/30　·　${walks.available ? walks.available + ' 處有新故事' : '散步紀錄可重讀'}`);
       components.push(row(secondary('honey', '王冠上的蜂蜜'), secondary('gazette', '本週傳聞'),
-        secondary('street-bell', '到鎮上散步')));
+        secondary('street-bell', '到鎮上散步'), secondary('guild', '商會櫃檯')));
       components.push(row(secondary('home', '回到城鎮')));
     }
   } else if (inTown && (page === 'theater' || page.startsWith('playbill-'))) {
@@ -527,6 +586,7 @@ export function renderCard(player, state, page = 'home', history = [], preview) 
     if (Object.keys(scene.archive).length) components.push(select('playbill', '重讀謝幕後記', scene.archive));
     const back = [secondary('home', '回到城鎮')];
     if (scene.reading) back.unshift(secondary('theater', '今日節目單'));
+    if (page === 'theater' && canOpenPropRoom(profile)) back.unshift(secondary('prop-room', '查看劇院道具庫'));
     components.push(row(...back));
   } else if (inTown && page.startsWith('chronicle-') && Object.hasOwn(encounters, page.split('-')[1])) {
     const [, key, id] = page.split('-');
