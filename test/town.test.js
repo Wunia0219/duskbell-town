@@ -2770,6 +2770,137 @@ test('the ticket order resumes old theater cases and settles delivery, verdict a
   assert.equal(draws, 2);
 });
 
+test('wanted ticket orders accept surrender on old saves without bypassing proof or charging twice', async t => {
+  const directory = mkdtempSync(join(tmpdir(), 'duskbell-ticket-surrender-'));
+  const file = join(directory, 'test.sqlite');
+  const dayLength = 86_400_000;
+  let now = Date.parse('2026-12-27T04:59:59.999+08:00');
+  const reopen = () => openGame(file, () => now, () => 0.1);
+  let game = reopen();
+  t.after(() => {
+    game.close();
+    rmSync(directory, { recursive: true });
+  });
+
+  const lowCash = '42';
+  const defended = '43';
+  const mismatched = '44';
+  const players = [lowCash, defended, mismatched];
+  const surrenderAction = 'ticket-order-inquiry-surrender';
+  const surrenderLabel = '向守衛自首';
+  const defenseLabel = '提交書面申辯';
+  const read = (player = lowCash) => game.read(player);
+  const act = (action, player = lowCash) => game.apply(player, read(player).version, action, read(player).day);
+  const interact = (event = input, player = lowCash) => respond({ ...event, user: { id: player } }, app, scope, game);
+  const control = (card, label) => card.components.flatMap(row => row.components).find(item => item.label === label);
+  const click = (card, label) => {
+    const item = control(card, label);
+    assert.ok(item, label);
+    return { ...button, customId: item.custom_id };
+  };
+  const press = (card, label, player = lowCash) => interact(click(card, label), player);
+  const inquiryCard = async (player = lowCash) => {
+    let card = await press(await interact(input, player), '愚者之夜', player);
+    card = await press(card, '查看首演樣票委託', player);
+    return press(card, '查看樣票盤查', player);
+  };
+  const receipt = card => card.content.match(/收據 #\d+/)?.[0];
+
+  for (const player of players) {
+    completeTutorial(game, player);
+    for (const action of ['honey-boat', 'honey-slip']) assert.ok(act(action, player).receipt);
+  }
+  now += dayLength;
+  for (const player of players) assert.ok(act('honey-report', player).receipt);
+  assert.equal(act(surrenderAction).receipt, undefined);
+  now += dayLength;
+  for (const player of players) {
+    for (const action of ['ticket-order-accept-secret', 'ticket-order-pickup', 'ticket-order-deliver']) {
+      assert.ok(act(action, player).receipt);
+    }
+    assert.equal(control(await inquiryCard(player), surrenderLabel), undefined);
+    for (const step of ['rumor', 'testimony', 'evidence']) assert.ok(act(`ticket-order-inquiry-${step}`, player).receipt);
+    assert.equal(control(await inquiryCard(player), surrenderLabel), undefined);
+    assert.match(act(surrenderAction, player).notice, /發出這筆案件的通緝後/);
+    assert.ok(act('ticket-order-inquiry-check', player).receipt);
+  }
+  assert.ok(act('ticket-order-inquiry-defense', defended).receipt);
+  const legacy = new Map(players.map(player => [player, read(player).profile]));
+  for (const profile of legacy.values()) assert.equal(profile.ticketOrder.inquiry.surrender, undefined);
+  game.close();
+
+  const db = new DatabaseSync(file);
+  const save = db.prepare('UPDATE saves SET profile = ? WHERE player = ?');
+  save.run(JSON.stringify({ ...legacy.get(lowCash), balance: 7 }), lowCash);
+  const unrelatedEvidence = structuredClone(legacy.get(mismatched));
+  unrelatedEvidence.ticketOrder.inquiry.evidence.transferDay = '2026-12-01';
+  save.run(JSON.stringify(unrelatedEvidence), mismatched);
+  db.close();
+  game = reopen();
+
+  const beforeSurrender = read().profile;
+  assert.match(act('ticket-order-inquiry-verdict').notice, /書面申辯或自首入卷後/);
+  let card = await inquiryCard();
+  assert.ok(control(card, defenseLabel));
+  assert.match(card.content, /自首時只記錄陳述.*核對證詞與物證後裁決/);
+  const surrenderEvent = click(card, surrenderLabel);
+  assert.equal(await interact(surrenderEvent, defended), undefined);
+  card = await interact(surrenderEvent);
+  const surrenderReceipt = receipt(card);
+  assert.ok(surrenderReceipt);
+  assert.match(card.content, /通緝 · 自首已入卷/);
+  assert.ok(control(card, defenseLabel));
+  assert.equal(control(card, surrenderLabel), undefined);
+  const { surrender, ...unchangedInquiry } = read().profile.ticketOrder.inquiry;
+  assert.equal(surrender.transferDay, beforeSurrender.ticketOrder.seized.day);
+  assert.equal(surrender.event, beforeSurrender.ticketOrder.seized.event);
+  assert.match(surrender.statement, /我來說明經過/);
+  assert.deepEqual(unchangedInquiry, beforeSurrender.ticketOrder.inquiry);
+  assert.equal(read().profile.balance, 7);
+  assert.equal(act(surrenderAction).receipt, undefined);
+  assert.equal(act('ticket-order-remedy').receipt, undefined);
+  assert.ok(act('life-gather').receipt);
+
+  const withBoth = await press(await inquiryCard(defended), surrenderLabel, defended);
+  assert.match(withBoth.content, /自首與申辯已入卷/);
+  assert.deepEqual(read(defended).profile.ticketOrder.inquiry.defense, legacy.get(defended).ticketOrder.inquiry.defense);
+  assert.equal(read(defended).profile.balance, legacy.get(defended).balance);
+
+  const insufficient = await press(await inquiryCard(mismatched), surrenderLabel, mismatched);
+  const cleared = await press(insufficient, '確認守衛裁決 · 實扣 0 銀', mismatched);
+  assert.match(cleared.content, /裁決 · 證據不足/);
+  assert.equal(read(mismatched).profile.balance, legacy.get(mismatched).balance);
+
+  const confirmVerdict = '確認守衛裁決 · 實扣 7 銀';
+  const staleVerdict = click(await inquiryCard(), confirmVerdict);
+  now++;
+  card = await interact(staleVerdict);
+  assert.match(card.content, /裁決確認已跨日/);
+  assert.equal(read().profile.balance, 7);
+  const verdictEvent = click(card, confirmVerdict);
+  card = await interact(verdictEvent);
+  const verdictReceipt = receipt(card);
+  assert.ok(verdictReceipt);
+  assert.match(card.content, /擅改樣票去向成立[\s\S]*罰款 18 銀，實扣 7 銀。通緝解除/);
+  assert.equal(control(card, surrenderLabel), undefined);
+  assert.equal(act(surrenderAction).receipt, undefined);
+  assert.equal(act('ticket-order-inquiry-verdict').receipt, undefined);
+  card = await press(card, '交還劇院樣票');
+  assert.match(card.content, /補救完成.*原票已交還劇院票房/);
+  assert.equal(read().profile.balance, 0);
+  assert.equal(read().profile.reportDay, beforeSurrender.reportDay);
+
+  game.close();
+  now += dayLength;
+  game = reopen();
+  const settled = read();
+  assert.equal(receipt(await interact(surrenderEvent)), surrenderReceipt);
+  assert.equal(receipt(await interact(verdictEvent)), verdictReceipt);
+  assert.deepEqual(read(), settled);
+  const fines = game.receipts(lowCash).filter(entry => entry.label.includes('裁決成立'));
+  assert.deepEqual(fines.map(entry => entry.silver), [-7]);
+});
+
 test('the NPC lantern report resumes old prop-room notes and settles a false report only once', async t => {
   const directory = mkdtempSync(join(tmpdir(), 'duskbell-lantern-report-'));
   const file = join(directory, 'test.sqlite');

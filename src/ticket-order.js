@@ -23,6 +23,7 @@ const evidenceDetails = {
       text: '查扣登記的封號與劇院交接簿相同。簿上記明封內是首演樣票，唯一的登記收件人是商會檔案員。' }
   },
   defense: '請核對票封與原始交接簿。我沒打開封套，願把原票交還劇院。',
+  surrender: '我把劇院的首演樣票送到酒館交件處。聽說守衛正在找我，我來說明經過，也願意把原票交還劇院。',
   finding: '擅改樣票去向成立', reason: '守衛核對了酒館交件證詞、扣下的封套和劇院交接簿，確認原票送往未登記的收件人。'
 };
 
@@ -107,7 +108,7 @@ export function ticketOrderScene(profile, day, tariff, page) {
     lines.push(`**目標**　在${ticketOffice}領取封存的${item}，交給選定的收件人。`,
       `**合法存檔**　送到${routes.legal.destination}，交給${routes.legal.recipient}。報酬 ${tariff.reward} 銀。`,
       `**黑市密令**　送到${routes.secret.destination}，交給${routes.secret.recipient}。成功報酬 ${secretPay(tariff)} 銀，有三分之一機會被查獲。`,
-      `**查獲代價**　樣票會被查扣，本次沒有報酬。證詞與物證齊全才會通緝；申辯後裁決成立才罰裁決日合法報酬的 60%（今日 ${fine} 銀），最多扣現金餘額。裁決後可免費交還原票。`,
+      `**查獲代價**　樣票會被查扣，本次沒有報酬。證詞與物證齊全才會通緝；可提交申辯或向守衛自首。裁決成立才罰裁決日合法報酬的 60%（今日 ${fine} 銀），最多扣現金餘額。裁決後可免費交還原票。`,
       '接案時鎖定報酬。兩條路共用每日 1 次交差額度，交付成功才用掉。未交付的委託可跨日免費放棄。');
     actions.push(['ticket-order-accept-legal', '接受合法存檔'], ['ticket-order-accept-secret', '確認接受黑市密令']);
     return { lines, actions };
