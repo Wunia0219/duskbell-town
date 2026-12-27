@@ -19,13 +19,17 @@ export function walkIndex(profile) {
   const labels = {};
   let count = 0;
   let available = 0;
+  let first;
   for (const [key, district] of Object.entries(districts)) {
     const state = progress(profile, key);
     labels[key] = district.name + (state.next ? ' · 新' : '');
     count += state.count;
-    if (state.next) available++;
+    if (state.next) {
+      first ??= key;
+      available++;
+    }
   }
-  return { labels, count, available };
+  return { labels, count, available, first };
 }
 
 export function chooseWalk(profile, action) {

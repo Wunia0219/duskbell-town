@@ -19,6 +19,7 @@ const rule = () => ({ type: Type.Separator, divider: true, spacing: 1 });
 
 export function frameTheme(page, profile, adventure) {
   if (!adventure && profile?.stage === 'complete') {
+    if (page === 'shelf') return { suit: '❖', color: 0xa78963, subtitle: '第一篇章　·　四王遺夢' };
     if (page === 'gazette') return { suit: '✧', color: 0x779f94, subtitle: '暮鐘鎮週報　·　街坊與商會' };
     if (page === 'exchange') return { suit: '⚖', color: 0xbb945d, subtitle: '暮鐘鎮市集　·　魔物契約' };
   }

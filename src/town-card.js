@@ -6,6 +6,7 @@ import { dailyLifeActions, lifeJobs, lifeProducts, lifeState, masteryLimit } fro
 import { isMarketSale } from './market.js';
 import { exchangeScene } from './exchange.js';
 import { newsScene } from './gazette.js';
+import { travelBook } from './travel-book.js';
 import { breadHealing, guardHealth, guardTurn, maxHealth, salveHealing } from './red-heart.js';
 import { crownClueResearch, crownResearch, nextRedHeartAct, redHeartActs,
   redHeartResearchCap } from './red-heart-story.js';
@@ -231,8 +232,15 @@ export function renderCard(player, state, page = 'home', history = [], preview) 
     }
     if (history.length) lines.push('### 近期銀幣收據', ...history.map(item => `${item.day} · ${receiptLine(item)}`));
     if (inTown) components.push(row(button('character', '配點與裝備'), secondary('album-heart', '四陵收藏'),
-      secondary('marks-town', '成就與稱號')));
+      secondary('marks-town', '成就與稱號'), secondary('shelf', '旅人書架')));
     components.push(row(secondary('home', adventure?.expedition ? '繼續探索' : '回到城鎮')));
+  } else if (inTown && page === 'shelf') {
+    const scene = travelBook(profile);
+    lines.push(...scene.lines);
+    if (scene.next.length) components.push(row(...scene.next.map(([action, label]) => button(action, label))));
+    components.push(row(secondary('tombs', '四王遺夢'), secondary('residents', '居民與案件'), secondary('notes', '生活手記')));
+    components.push(row(secondary('friends', '夥伴手帳'), secondary('theater', '愚者之夜'), secondary('gazette', '本週傳聞')));
+    components.push(row(secondary('bag', '角色與背包'), secondary('home', '回到城鎮')));
   } else if (inTown && page.startsWith('marks-') && Object.hasOwn(chapters, page.slice(6))) {
     const key = page.slice(6);
     const scene = achievementPage(profile, key);

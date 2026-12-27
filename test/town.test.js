@@ -228,6 +228,33 @@ function completeTutorial(game, player = '42') {
   }
 }
 
+test('the private shelf opens a new walk and reflects its saved choice without granting extra rewards', async t => {
+  const game = openGame(':memory:', () => basePriceTime);
+  t.after(() => game.close());
+  completeTutorial(game);
+  completeTutorial(game, '84');
+  const before = game.read('42');
+  const interact = event => respond(event, app, scope, game);
+  const controls = card => card.components.flatMap(row => row.components);
+  const click = (card, label) => ({ ...button, customId: controls(card).find(c => c.label === label).custom_id });
+  const press = (card, label) => interact(click(card, label));
+  const shelf = async () => press(await press(await interact(input), '角色與背包'), '旅人書架');
+  const empty = await shelf();
+  assert.match(empty.content, /旅人書架 · 0\/190/);
+  assert.deepEqual(game.read('42'), before);
+  const link = click(empty, '去鐘樓散步');
+  assert.equal(await interact({ ...link, user: { id: '84' } }), undefined);
+  const walk = await interact(link);
+  assert.match(walk.content, /有人比你早到/);
+  const choice = controls(walk).find(c => c.custom_id.includes(':walk-bell-'));
+  await interact({ ...button, customId: choice.custom_id });
+  assert.match((await shelf()).content, /旅人書架 · 1\/190[\s\S]*城鎮奇遇\*\*　1\/30/);
+  const { walks, ...profile } = game.read('42').profile;
+  assert.equal(walks.chalk, 0);
+  assert.deepEqual(profile, before.profile);
+  assert.deepEqual(game.read('84'), before);
+});
+
 test('Monday restores investigation credits at five, publishes at eight and preserves a private pending story', async t => {
   const directory = mkdtempSync(join(tmpdir(), 'news-'));
   const file = join(directory, 'test.sqlite');

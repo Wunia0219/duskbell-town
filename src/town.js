@@ -44,6 +44,7 @@ pages.add('character');
 pages.add('notes');
 pages.add('honey');
 pages.add('trail');
+pages.add('shelf');
 for (const key of Object.keys(encounters)) pages.add(`chronicle-${key}`);
 for (const key of Object.keys(districts)) pages.add(`street-${key}`);
 for (const key of Object.keys(chapters)) pages.add(`marks-${key}`);
