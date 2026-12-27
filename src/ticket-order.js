@@ -11,6 +11,7 @@ const routes = {
 };
 const acceptances = { 'ticket-order-accept-legal': 'legal', 'ticket-order-accept-secret': 'secret' };
 const inquiryPrefix = 'ticket-order-inquiry-';
+export const ticketOfficeRevisitPage = 'ticket-order-revisit';
 export const ticketSentencePage = `${inquiryPrefix}sentence`;
 export const confirmTicketSentence = `${ticketSentencePage}-confirm`;
 export const ticketCompensationPage = `${inquiryPrefix}compensation`;
@@ -71,6 +72,11 @@ export function ticketSentenceBlackMarketNotice(profile, day) {
 
 export function canOpenTicketOrder(profile) {
   return Boolean(profile?.ticketOrder || profile?.honey?.closed);
+}
+
+export function canRevisitTicketOffice(profile) {
+  const order = profile?.ticketOrder;
+  return Boolean(inquiryVerdict(order?.inquiry, order?.seized));
 }
 
 export function ticketOrderActionUsesDay(action) {
@@ -201,8 +207,45 @@ function ticketLedgerScene(order, verdict, review) {
   return { lines, actions };
 }
 
+function ticketOfficeRevisitScene(order) {
+  const lines = ['### 回訪劇院票房'];
+  const incident = order?.seized;
+  const verdict = inquiryVerdict(order?.inquiry, incident);
+  if (!verdict) {
+    lines.push('守衛裁決後，票房才會回覆本案。');
+    return { lines, actions: [] };
+  }
+
+  const upheld = verdict.outcome === 'upheld';
+  lines.push(upheld
+    ? '「守衛確認樣票被送往未登記的收件人。以後有委託，先照交接簿上的名字送件。」'
+    : '「守衛說證據不足。我會依裁決留檔，這裡只處理樣票的下落。」');
+  lines.push(sameIncident(order.remedy, incident)
+    ? '「原票已經交回，我會把它收進首演檔案。」'
+    : `「原票還在${incident.by}手上，領回後可以直接交還票房。」`);
+
+  if (sameIncident(order.compensation, incident)) {
+    lines.push(`「你付的 ${order.compensation.paid} 銀已記入帳簿，會用於更換封套與補登交接紀錄。」`);
+  } else if (upheld) {
+    lines.push('「封套與補登費可以自願賠償。要辦的話，可以先看案卷上的金額。」');
+  }
+
+  const review = ticketLedgerReview(order);
+  if (review?.completedDay) {
+    lines.push('「我已把你核對的原登記收件人和查扣去向補進交接簿。以後翻到這頁，就能查到原委。」');
+  } else if (review?.checked) {
+    lines.push('「你已核對過兩份紀錄。把結果交給票房，我就能補進交接簿。」');
+  } else if (review) {
+    lines.push('「你接下的核對還沒做完。我把交接簿和守衛的查扣紀錄留在這裡，等你回來比對。」');
+  } else {
+    lines.push('「如果你願意幫忙，可以接下交接簿的核對。」');
+  }
+  return { lines, actions: [] };
+}
+
 export function ticketOrderScene(profile, day, tariff, page) {
   const order = profile.ticketOrder;
+  if (page === ticketOfficeRevisitPage) return ticketOfficeRevisitScene(order);
   const lines = ['### 首演樣票委託'];
   const actions = [];
   if (!canOpenTicketOrder(profile)) {
@@ -284,6 +327,7 @@ export function ticketOrderScene(profile, day, tariff, page) {
     } else if (scene.verdict) {
       scene.actions.push([ticketLedgerPage, ledgerReview ? '續辦交接簿核對' : '查看交接簿補救任務']);
     }
+    if (scene.verdict) scene.actions.push([ticketOfficeRevisitPage, '回訪劇院票房']);
     return scene;
   }
 

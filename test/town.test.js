@@ -3432,6 +3432,125 @@ test('the ticket ledger review is optional after either verdict and records the 
   assert.equal(game.receipts(upheld).some(entry => entry.label.includes('交接簿')), false);
 });
 
+test('the ticket office revisits old verdicts and current remedies without settling anything again', async t => {
+  const directory = mkdtempSync(join(tmpdir(), 'duskbell-ticket-revisit-'));
+  const file = join(directory, 'test.sqlite');
+  const dayLength = 86_400_000;
+  let now = Date.parse('2026-12-27T04:59:59.999+08:00');
+  const reopen = () => openGame(file, () => now, () => 0.1);
+  let game = reopen();
+  t.after(() => {
+    game.close();
+    rmSync(directory, { recursive: true });
+  });
+
+  const upheld = '42';
+  const cleared = '43';
+  const revisitLabel = '回訪劇院票房';
+  const read = (player = upheld) => game.read(player);
+  const act = (action, player = upheld) => game.apply(player, read(player).version, action, read(player).day);
+  const interact = (event = input, player = upheld) => respond({ ...event, user: { id: player } }, app, scope, game);
+  const control = (card, label) => card.components.flatMap(row => row.components).find(item => item.label === label);
+  const click = (card, label) => {
+    const item = control(card, label);
+    assert.ok(item, label);
+    return { ...button, customId: item.custom_id };
+  };
+  const press = (card, label, player = upheld) => interact(click(card, label), player);
+  const theater = async (player = upheld) => press(await interact(input, player), '愚者之夜', player);
+  const inquiry = async (player = upheld) => {
+    const order = await press(await theater(player), '查看首演樣票委託', player);
+    return press(order, '查看樣票盤查', player);
+  };
+  const otherResidents = async () => {
+    const residents = await press(await interact(), '居民與案件');
+    const dialogue = card => card.frame.components.filter(part => part.type === Type.TextDisplay).at(-2).content;
+    return [dialogue(await press(residents, '回訪啵啵')), dialogue(await press(residents, '商會櫃檯'))];
+  };
+
+  for (const player of [upheld, cleared]) {
+    completeTutorial(game, player);
+    for (const action of ['honey-boat', 'honey-slip']) assert.ok(act(action, player).receipt);
+  }
+  assert.equal(control(await theater(), revisitLabel), undefined);
+  now += dayLength;
+  for (const player of [upheld, cleared]) assert.ok(act('honey-report', player).receipt);
+  for (const action of ['case-accept', 'case-witness', 'case-evidence']) assert.ok(act(action).receipt);
+  now += dayLength;
+  assert.ok(act('case-report').receipt);
+  const originalResidents = await otherResidents();
+  assert.match(originalResidents[0], /啵啵好感/);
+  assert.match(originalResidents[1], /商會聲望/);
+  now += dayLength;
+  for (const player of [upheld, cleared]) {
+    for (const action of ['ticket-order-accept-secret', 'ticket-order-pickup', 'ticket-order-deliver',
+      'ticket-order-inquiry-rumor', 'ticket-order-inquiry-testimony', 'ticket-order-inquiry-evidence',
+      'ticket-order-inquiry-check', 'ticket-order-inquiry-defense']) assert.ok(act(action, player).receipt);
+  }
+  assert.equal(control(await inquiry(), revisitLabel), undefined);
+  assert.equal(control(await theater(), revisitLabel), undefined);
+  assert.ok(act('ticket-order-inquiry-verdict').receipt);
+  const old = read();
+  const insufficient = read(cleared).profile;
+  insufficient.ticketOrder.inquiry.evidence.source = '另一案的交接簿';
+  game.close();
+  const db = new DatabaseSync(file);
+  db.prepare('UPDATE saves SET profile = ? WHERE player = ?').run(JSON.stringify(insufficient), cleared);
+  db.close();
+  game = reopen();
+
+  const revisitEvent = click(await inquiry(), revisitLabel);
+  const first = await interact(revisitEvent);
+  assert.equal((await press(await theater(), revisitLabel)).content, first.content);
+  assert.match(first.content, /確認樣票被送往未登記的收件人/);
+  assert.match(first.content, /原票還在酒館外值勤守衛手上/);
+  assert.match(first.content, /封套與補登費可以自願賠償/);
+  assert.match(first.content, /可以接下交接簿的核對/);
+  assert.doesNotMatch(first.content, /收據 #/);
+  assert.deepEqual(read(), old);
+  assert.equal(await interact(revisitEvent, cleared), undefined);
+  assert.ok(control(await press(first, '回到樣票盤查'), '交還劇院樣票'));
+
+  assert.ok(act('ticket-order-inquiry-verdict', cleared).receipt);
+  const clearedVisit = await press(await theater(cleared), revisitLabel, cleared);
+  assert.match(clearedVisit.content, /守衛說證據不足/);
+  assert.match(clearedVisit.content, /原票還在酒館外值勤守衛手上/);
+  assert.doesNotMatch(clearedVisit.content, /自願賠償|未登記的收件人/);
+  assert.ok(act('ticket-order-remedy', cleared).receipt);
+  const clearedAfterReturn = await press(await inquiry(cleared), revisitLabel, cleared);
+  assert.match(clearedAfterReturn.content, /守衛說證據不足[\s\S]*原票已經交回/);
+
+  assert.ok(act('ticket-order-inquiry-ledger-accept').receipt);
+  assert.match((await interact(revisitEvent)).content, /等你回來比對/);
+  assert.ok(act('ticket-order-inquiry-ledger-recipient-legal').receipt);
+  assert.match((await interact(revisitEvent)).content, /已核對過兩份紀錄.*把結果交給票房/);
+  assert.ok(act('ticket-order-inquiry-ledger-submit').receipt);
+  const reviewed = await interact(revisitEvent);
+  assert.match(reviewed.content, /補進交接簿.*查到原委/);
+  assert.match(reviewed.content, /原票還在酒館外值勤守衛手上/);
+  assert.match(reviewed.content, /封套與補登費可以自願賠償/);
+
+  assert.ok(act('ticket-order-inquiry-compensation-confirm').receipt);
+  assert.match((await interact(revisitEvent)).content, /你付的 12 銀已記入帳簿/);
+  assert.ok(act('ticket-order-remedy').receipt);
+  assert.ok(act('buy-bread').receipt);
+  assert.deepEqual(await otherResidents(), originalResidents);
+  game.close();
+  now++;
+  game = reopen();
+
+  const settled = read();
+  const silverReceipts = game.receipts(upheld);
+  const reread = await interact(revisitEvent);
+  assert.match(reread.content, /原票已經交回.*首演檔案/);
+  assert.match(reread.content, /你付的 12 銀已記入帳簿[\s\S]*補進交接簿/);
+  assert.doesNotMatch(reread.content, /收據 #|原票還在/);
+  assert.equal((await interact(revisitEvent)).content, reread.content);
+  assert.deepEqual(read(), settled);
+  assert.deepEqual(game.receipts(upheld), silverReceipts);
+  assert.deepEqual(await otherResidents(), originalResidents);
+});
+
 test('the NPC lantern report resumes old prop-room notes and settles a false report only once', async t => {
   const directory = mkdtempSync(join(tmpdir(), 'duskbell-lantern-report-'));
   const file = join(directory, 'test.sqlite');

@@ -13,7 +13,8 @@ import { confirmGuildBribe, withdrawGuildRequest } from './guild-ledger.js';
 import { amendPropRoomRegister, confirmPropRoomEntry } from './prop-room.js';
 import { confirmLanternLie, correctLanternReport } from './lantern-report.js';
 import {
-  confirmTicketCompensation, confirmTicketSentence, ticketCompensationPage, ticketLedgerPage, ticketSentencePage
+  confirmTicketCompensation, confirmTicketSentence, ticketCompensationPage, ticketLedgerPage, ticketOfficeRevisitPage,
+  ticketSentencePage
 } from './ticket-order.js';
 import { chapters } from './achievements.js';
 import { districts } from './street-stories.js';
@@ -75,6 +76,7 @@ pages.add('ticket-order-inquiry');
 pages.add(ticketSentencePage);
 pages.add(ticketCompensationPage);
 pages.add(ticketLedgerPage);
+pages.add(ticketOfficeRevisitPage);
 pages.add('trail');
 pages.add('shelf');
 pages.add('mirror');
