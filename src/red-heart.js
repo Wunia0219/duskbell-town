@@ -161,6 +161,7 @@ function finish(profile, detail, status, day) {
   const expedition = { ...profile.expedition, phase: 'ended', result: status, detail };
   delete expedition.control;
   delete expedition.shield;
+  delete expedition.regeneration;
   for (const kind of Object.keys(companionDamageRules)) delete expedition[kind];
   delete expedition.strikeDelayed;
   delete expedition.paralysisOpening;
@@ -306,6 +307,20 @@ function fight(profile, expedition, action, day) {
     }
   }
 
+  // Tick existing regeneration before incoming damage, then grant any new regeneration.
+  let regeneration = expedition.regeneration;
+  if (regeneration?.turns > 0) {
+    const restored = Math.min(regeneration.healing, full - health);
+    health += restored;
+    regeneration = { ...regeneration, turns: regeneration.turns - 1 };
+    detail += `再生回復 ${restored} 點生命。`;
+    if (regeneration.turns === 0) detail += '再生已結束。';
+  }
+  if (assist?.regeneration) {
+    regeneration = { ...assist.regeneration };
+    detail += '從下一回合起開始再生。';
+  }
+
   const reflected = turn.reflectsAttack ? hit : 0;
   enemyHealth = Math.max(0, enemyHealth - (hit - reflected));
   if (reflected) detail += `鏡面把 ${reflected} 點傷害折回你身上。`;
@@ -372,6 +387,8 @@ function fight(profile, expedition, action, day) {
   else delete next.expedition.control;
   if (remainingShield?.turns > 0 && remainingShield.capacity > 0) next.expedition.shield = remainingShield;
   else delete next.expedition.shield;
+  if (regeneration?.turns > 0) next.expedition.regeneration = regeneration;
+  else delete next.expedition.regeneration;
   if (lingering) {
     const { kind, status } = lingering;
     if (enemyHealth && status.turns > 0) next.expedition[kind] = status;

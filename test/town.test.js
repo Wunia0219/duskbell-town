@@ -1248,6 +1248,104 @@ test('soft shield unlocks at 300 and resumes its remaining capacity across legac
   assert.doesNotMatch(card.content, /護盾吸收了/);
 });
 
+test('cell regeneration unlocks at 700 and heals only once per turn across legacy saves and replay', async t => {
+  const directory = mkdtempSync(join(tmpdir(), 'duskbell-cell-regeneration-'));
+  const file = join(directory, 'test.sqlite');
+  let now = Date.parse('2026-12-27T04:59:59.999+08:00');
+  let game = openGame(file, () => now, () => 0.5);
+  t.after(() => {
+    game.close();
+    rmSync(directory, { recursive: true });
+  });
+
+  const ready = '42';
+  const locked = '43';
+  const spent = '44';
+  const read = (player = ready) => game.read(player);
+  const act = (action, player = ready) => game.apply(player, read(player).version, action);
+  const interact = (event = input, player = ready) => respond({ ...event, user: { id: player } }, app, scope, game);
+  const control = (card, label) => card.components.flatMap(row => row.components).find(item => item.label?.startsWith(label));
+  const click = (card, label) => {
+    const item = control(card, label);
+    assert.ok(item, label);
+    return { ...button, customId: item.custom_id };
+  };
+  const press = (card, label, player = ready) => interact(click(card, label), player);
+  const receipt = card => card.content.match(/收據 #\d+/)?.[0];
+
+  const old = new Map();
+  for (const [player, bond] of [[ready, 700], [locked, 699], [spent, 700]]) {
+    completeTutorial(game, player);
+    for (const action of ['pet-slime-invite', 'heart-enter', 'heart-fight']) assert.ok(act(action, player).receipt);
+    const { profile } = read(player);
+    profile.friends.slime.bond = bond;
+    delete profile.expedition.battle;
+    Object.assign(profile.expedition, { enemyHealth: 14, health: 4 });
+    if (player === spent) Object.assign(profile.expedition, { assist: '細胞再生', round: 1 });
+    old.set(player, profile);
+  }
+  game.close();
+  const db = new DatabaseSync(file);
+  const save = db.prepare('UPDATE saves SET profile = ? WHERE player = ?');
+  for (const [player, profile] of old) save.run(JSON.stringify(profile), player);
+  db.close();
+  const resume = () => openGame(file, () => now, () => assert.fail('resuming combat must not draw again'));
+  game = resume();
+  assert.deepEqual(read().profile, old.get(ready));
+
+  const lockedCard = await interact(input, locked);
+  assert.equal(control(lockedCard, '細胞再生'), undefined);
+  assert.ok(control(lockedCard, '軟體護盾'));
+  const beforeLocked = read(locked);
+  assert.equal(act('heart-assist-2', locked).receipt, undefined);
+  assert.deepEqual(read(locked), beforeLocked);
+  const spentCard = await interact(input, spent);
+  assert.match(spentCard.content, /已用過「細胞再生」/);
+  assert.equal(control(spentCard, '細胞再生'), undefined);
+  await press(spentCard, '防禦', spent);
+  assert.equal(read(spent).profile.expedition.health, 2);
+  assert.equal(read(spent).profile.expedition.regeneration, undefined);
+
+  const first = await interact();
+  assert.match(first.content, /細胞再生.*立即回復最多 6 點生命.*下一回合起，持續 2 回合.*回復最多 2 點/);
+  const cast = click(first, '細胞再生 · 減傷 3、回復 6');
+  const restored = await interact(cast);
+  assert.ok(receipt(restored));
+  assert.match(restored.content, /回復最多 2 點生命，剩 2 回合/);
+  assert.equal(read().profile.expedition.health, 10);
+  assert.deepEqual(read().profile.expedition.regeneration, { healing: 2, turns: 2 });
+  game.close();
+  now++;
+  game = resume();
+  const pending = read();
+  assert.notEqual(pending.day, pending.profile.expedition.day);
+  assert.equal(receipt(await interact(cast)), receipt(restored));
+  assert.equal(act('heart-assist-2').receipt, undefined);
+  assert.deepEqual(read(), pending);
+
+  const attack = click(await interact(), '攻擊');
+  const struck = await interact(attack);
+  assert.match(struck.content, /回復最多 2 點生命，剩 1 回合/);
+  assert.match(struck.content, /再生回復 2 點生命。發條守衛的重擊造成 8 點傷害/);
+  const afterFirst = read();
+  assert.equal(afterFirst.profile.expedition.health, 4);
+  assert.ok(receipt(struck));
+  assert.equal(receipt(await interact(attack)), receipt(struck));
+  assert.deepEqual(read(), afterFirst);
+
+  const defense = click(struck, '防禦');
+  const defended = await interact(defense);
+  assert.match(defended.content, /再生回復 2 點生命。再生已結束/);
+  const expired = read();
+  assert.equal(expired.profile.expedition.health, 6);
+  assert.equal(expired.profile.expedition.regeneration, undefined);
+  assert.ok(receipt(defended));
+  assert.equal(receipt(await interact(defense)), receipt(defended));
+  assert.deepEqual(read(), expired);
+  await press(defended, '防禦');
+  assert.equal(read().profile.expedition.health, 6);
+});
+
 test('royal pressure unlocks at 300 and weakens only the next strike across legacy saves and replay', async t => {
   const directory = mkdtempSync(join(tmpdir(), 'duskbell-royal-pressure-'));
   const file = join(directory, 'test.sqlite');

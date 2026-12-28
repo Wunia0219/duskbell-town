@@ -74,6 +74,7 @@ test('all 24 assists respect thresholds, prevent repeat use and apply stated dam
         assert.equal(result.expedition.bleed, undefined);
         assert.equal(result.expedition.curse, undefined);
         assert.equal(result.expedition.shield, undefined);
+        assert.deepEqual(result.expedition.regeneration, move.regeneration);
         assert.equal(result.expedition.paralysisOpening, move.control === 'paralyze' ? true : undefined);
         assert.equal(advanceRedHeart(result, 'heart-assist-0'), null);
       }
@@ -114,6 +115,42 @@ test('soft shield absorbs a boss strike during activation and leaves reflected d
   assert.equal(shielded.health, 10);
   assert.deepEqual(shielded.shield, { capacity: 1, turns: 1 });
   assert.match(shielded.detail, /鏡面把 2 點傷害折回.*護盾吸收了 6 點傷害/);
+});
+
+test('cell regeneration follows immediate healing, respects boosted max health and expires even at full life', () => {
+  const profile = { stage: 'complete', companion: 'slime', friends: { slime: { bond: 700 } },
+    expedition: { phase: 'fight', health: 11, enemyHealth: 14, round: 0, bonuses: { health: 4 } } };
+  const restored = advanceRedHeart(profile, 'heart-assist-2').profile;
+  assert.equal(restored.expedition.health, 16);
+  assert.match(restored.expedition.detail, /回復 5 點生命/);
+  assert.deepEqual(restored.expedition.regeneration, { healing: 2, turns: 2 });
+  const defended = advanceRedHeart(restored, 'heart-defend').profile;
+  assert.equal(defended.expedition.health, 14);
+  assert.match(defended.expedition.detail, /再生回復 0 點生命.*重擊造成 2 點傷害/);
+  assert.deepEqual(defended.expedition.regeneration, { healing: 2, turns: 1 });
+  const expired = advanceRedHeart(defended, 'heart-defend').profile.expedition;
+  assert.equal(expired.health, 16);
+  assert.equal(expired.regeneration, undefined);
+});
+
+test('cell regeneration carries across waves and clears when leaving combat', () => {
+  const battle = drawCourtBattle('heart', () => 0.5);
+  const profile = { stage: 'complete', bread: 1, companion: 'slime', friends: { slime: { bond: 700 } },
+    expedition: { phase: 'fight', battle, health: 2, enemyHealth: 2, round: 0 } };
+  const nextWave = advanceRedHeart(profile, 'heart-assist-2').profile;
+  assert.equal(nextWave.expedition.battle.wave, 1);
+  assert.equal(nextWave.expedition.health, 8);
+  assert.deepEqual(nextWave.expedition.regeneration, { healing: 2, turns: 2 });
+  assert.equal(advanceRedHeart(nextWave, 'heart-assist-2'), null);
+  assert.equal(advanceRedHeart(nextWave, 'heart-retreat').profile.expedition.regeneration, undefined);
+  const recovered = advanceRedHeart(nextWave, 'heart-defend').profile.expedition;
+  assert.equal(recovered.health, 10);
+  assert.deepEqual(recovered.regeneration, { healing: 2, turns: 1 });
+  const fed = advanceRedHeart(nextWave, 'heart-bread').profile;
+  assert.equal(fed.bread, 0);
+  assert.equal(fed.expedition.health, 12);
+  assert.match(fed.expedition.detail, /黑麥麵包，回復 4 點生命。再生回復 0 點生命/);
+  assert.deepEqual(fed.expedition.regeneration, { healing: 2, turns: 1 });
 });
 
 test('all four boss final waves apply companion effect resistance with every battle modifier', () => {

@@ -181,6 +181,10 @@ function expeditionScene(profile, day, page, tariff) {
         const { capacity, turns } = expedition.shield;
         lines.push(`**護盾**　還能吸收 ${capacity} 點敵方招式傷害，剩 ${turns} 回合。`);
       }
+      if (expedition.regeneration) {
+        const { healing, turns } = expedition.regeneration;
+        lines.push(`**再生**　每回合在敵方行動前回復最多 ${healing} 點生命，剩 ${turns} 回合。`);
+      }
       if (formation) {
         const stance = formationBroken ? '盾陣已破，這一波攻擊傷害 +1。' :
           shielded ? '盾陣完整，攻擊傷害 −1。' : '盾陣暫時露出空隙。';
@@ -215,6 +219,9 @@ function expeditionScene(profile, day, page, tariff) {
         if (move.shield) {
           const { capacity, turns } = move.shield;
           lines.push(`**${move.name}**　總共可吸收 ${capacity} 點敵方招式傷害，從施放回合起持續 ${turns} 回合，吸收用完就消失。`);
+        } else if (move.regeneration) {
+          const { healing, turns } = move.regeneration;
+          lines.push(`**${move.name}**　立即回復最多 ${move.heal} 點生命。從下一回合起，持續 ${turns} 回合，每回合在敵方行動前回復最多 ${healing} 點。生命已滿仍會消耗回合。`);
         } else if (move.control || move.damageEffect) {
           const effect = move.damageEffect ? companionDamageEffect(move.damageEffect, turn.boss) :
             companionControlEffect(move.control, turn.boss);
