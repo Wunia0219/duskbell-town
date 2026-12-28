@@ -69,6 +69,7 @@ test('all 24 assists respect thresholds, prevent repeat use and apply stated dam
         assert.equal(result.expedition.assist, move.name);
         assert.equal(result.expedition.control, undefined);
         assert.equal(result.expedition.poison, undefined);
+        assert.equal(result.expedition.burn, undefined);
         assert.equal(result.expedition.paralysisOpening, move.control === 'paralyze' ? true : undefined);
         assert.equal(advanceRedHeart(result, 'heart-assist-0'), null);
       }
@@ -76,7 +77,7 @@ test('all 24 assists respect thresholds, prevent repeat use and apply stated dam
   }
 });
 
-test('all four boss final waves resist slow, paralysis, blindness and poison after battle modifiers', () => {
+test('all four boss final waves apply companion effect resistance with every battle modifier', () => {
   for (const court of ['heart', 'club', 'spade', 'diamond']) {
     const battle = drawCourtBattle(court, () => 0.9);
     for (const modifier of [{}, { supported: true }, { mirrorDuel: true }]) {
@@ -113,6 +114,17 @@ test('all four boss final waves resist slow, paralysis, blindness and poison aft
       const afterPoison = advanceRedHeart(poisoned, 'heart-defend').profile.expedition;
       assert.equal(afterPoison.enemyHealth, poisoned.expedition.enemyHealth - 2);
       assert.equal(afterPoison.poison, undefined);
+
+      const dragonProfile = { ...profile, companion: 'dragon', friends: { dragon: { bond: 0 } } };
+      const burned = advanceRedHeart(dragonProfile, 'heart-assist-0').profile;
+      assert.equal(burned.expedition.enemyHealth, expedition.enemyHealth - combatTurn(expedition).attack - 3);
+      assert.deepEqual(burned.expedition.burn, { turns: 2, damage: 1 });
+      const firstTick = advanceRedHeart(burned, 'heart-defend').profile;
+      assert.deepEqual(firstTick.expedition.burn, { turns: 1, damage: 1 });
+      assert.equal(firstTick.expedition.enemyHealth, burned.expedition.enemyHealth - 1);
+      const secondTick = advanceRedHeart(firstTick, 'heart-defend').profile.expedition;
+      assert.equal(secondTick.enemyHealth, burned.expedition.enemyHealth - 2);
+      assert.equal(secondTick.burn, undefined);
     }
   }
 });
@@ -130,30 +142,32 @@ test('a reflected companion attack keeps its existing damage and guard without b
   assert.match(assisted.detail, /鏡面把 3 點傷害折回/);
 });
 
-test('poison defeats a pre-boss foe before its strike, clears at the next wave and requires an unreflected hit', () => {
-  const battle = drawCourtBattle('heart', () => 0.9);
-  const profile = { stage: 'complete', companion: 'chest', friends: { chest: { bond: 0 } },
-    expedition: { phase: 'fight', court: 'heart', battle, health: 12, enemyHealth: battle.waves[0].health, round: 0 } };
-  const bitten = advanceRedHeart(profile, 'heart-assist-0').profile;
-  assert.deepEqual(bitten.expedition.poison, { turns: 2, damage: 2 });
-  assert.equal(advanceRedHeart(bitten, 'heart-retreat').profile.expedition.poison, undefined);
-  const nextWave = advanceRedHeart(bitten, 'heart-defend').profile;
-  assert.equal(nextWave.expedition.health, 12);
-  assert.equal(nextWave.expedition.battle.wave, 1);
-  assert.equal(nextWave.expedition.enemyHealth, battle.waves[1].health);
-  assert.equal(nextWave.expedition.poison, undefined);
-  assert.match(nextWave.expedition.detail, /受到 2 點中毒傷害。擊倒巡廊銀兔/);
-  assert.equal(advanceRedHeart(nextWave, 'heart-assist-0'), null);
+for (const [companion, effect, label] of [['chest', 'poison', '中毒'], ['dragon', 'burn', '灼燒']]) {
+  test(`${effect} requires an unreflected hit and clears after defeating a foe before its strike`, () => {
+    const battle = drawCourtBattle('heart', () => 0.9);
+    const profile = { stage: 'complete', companion, friends: { [companion]: { bond: 0 } },
+      expedition: { phase: 'fight', court: 'heart', battle, health: 12, enemyHealth: battle.waves[0].health, round: 0 } };
+    const affected = advanceRedHeart(profile, 'heart-assist-0').profile;
+    assert.deepEqual(affected.expedition[effect], { turns: 2, damage: 2 });
+    assert.equal(advanceRedHeart(affected, 'heart-retreat').profile.expedition[effect], undefined);
+    const nextWave = advanceRedHeart(affected, 'heart-defend').profile;
+    assert.equal(nextWave.expedition.health, 12);
+    assert.equal(nextWave.expedition.battle.wave, 1);
+    assert.equal(nextWave.expedition.enemyHealth, battle.waves[1].health);
+    assert.equal(nextWave.expedition[effect], undefined);
+    assert.ok(nextWave.expedition.detail.includes(`受到 2 點${label}傷害。擊倒巡廊銀兔`));
+    assert.equal(advanceRedHeart(nextWave, 'heart-assist-0'), null);
 
-  const mirrors = drawCourtBattle('diamond', () => 0.9);
-  const enemyHealth = mirrors.waves.at(-1).health;
-  const reflected = advanceRedHeart({ ...profile, expedition: { ...profile.expedition, court: 'diamond',
-    battle: { ...mirrors, wave: mirrors.waves.length - 1 }, round: 1, supported: true, enemyHealth }
-  }, 'heart-assist-0').profile.expedition;
-  assert.equal(reflected.enemyHealth, enemyHealth);
-  assert.equal(reflected.poison, undefined);
-  assert.match(reflected.detail, /鏡面把 5 點傷害折回/);
-});
+    const mirrors = drawCourtBattle('diamond', () => 0.9);
+    const enemyHealth = mirrors.waves.at(-1).health;
+    const reflected = advanceRedHeart({ ...profile, expedition: { ...profile.expedition, court: 'diamond',
+      battle: { ...mirrors, wave: mirrors.waves.length - 1 }, round: 1, supported: true, enemyHealth }
+    }, 'heart-assist-0').profile.expedition;
+    assert.equal(reflected.enemyHealth, enemyHealth);
+    assert.equal(reflected[effect], undefined);
+    assert.match(reflected.detail, /鏡面把 5 點傷害折回/);
+  });
+}
 
 test('bond never exceeds the daily or lifetime cap and each keepsake stays hidden until 1000', () => {
   for (const [key, story] of Object.entries(companions)) {

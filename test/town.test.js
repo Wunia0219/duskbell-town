@@ -825,19 +825,33 @@ test('companion journal previews all eight, shares one daily interaction and res
   assert.equal(apply('pet-slime-follow').version, trip.version);
   assert.equal(apply('pet-dragon-talk-2').version, trip.version);
   card = await press(await interact(input), '回合戰鬥');
+  assert.match(card.content, /火花.*命中後灼燒 2 回合.*下一回合起.*2 點傷害/);
   const hit = click(card, '火花 · 傷害 +3');
   card = await interact(hit);
   assert.match(card.content, /已用過「火花」/);
   assert.equal(read().profile.expedition.enemyHealth, 9);
+  assert.deepEqual(read().profile.expedition.burn, { turns: 2, damage: 2 });
   game.close();
   now++;
   game = openGame(file, () => now);
   const resumed = read();
   assert.notEqual(resumed.day, trip.day);
-  await interact(hit);
+  const replay = await interact(hit);
+  assert.equal(replay.content.match(/收據 #\d+/)?.[0], card.content.match(/收據 #\d+/)?.[0]);
   game.apply('42', start.version, 'heart-enter-club');
   assert.deepEqual(read(), resumed);
   assert.equal(apply('heart-assist-0').version, resumed.version);
+  const defense = click(await interact(input), '防禦');
+  const defended = await interact(defense);
+  assert.match(defended.content, /受到 2 點灼燒傷害[\s\S]*還會灼燒 1 回合/);
+  assert.equal(read().profile.expedition.enemyHealth, 7);
+  const afterTick = read();
+  await interact(defense);
+  assert.deepEqual(read(), afterTick);
+  card = await press(defended, '防禦');
+  assert.equal(read().profile.expedition.enemyHealth, 5);
+  assert.equal(read().profile.expedition.burn, undefined);
+  assert.doesNotMatch(card.content, /還會灼燒/);
   apply('heart-retreat');
   assert.equal(read().profile.friends.dragon.bond, 5);
   await press(await open(), '分牠半顆蛋');
@@ -1245,6 +1259,74 @@ test('a chest companion previews poison, resumes legacy combat and records poiso
   assert.ok(receipt(victory));
   assert.equal(receipt(await interact(finalDefense, boss)), receipt(victory));
   assert.deepEqual(read(boss), settled);
+});
+
+test('a legacy dragon save previews weaker boss burns and does not restore a spent spark', async t => {
+  const directory = mkdtempSync(join(tmpdir(), 'duskbell-dragon-burn-'));
+  const file = join(directory, 'test.sqlite');
+  let game = openGame(file, () => basePriceTime, () => 0.9);
+  t.after(() => {
+    game.close();
+    rmSync(directory, { recursive: true });
+  });
+  const ready = '42';
+  const used = '84';
+  const read = (player = ready) => game.read(player);
+  const act = (player, action) => game.apply(player, read(player).version, action);
+  const interact = (event = input, player = ready) => respond({ ...event, user: { id: player } }, app, scope, game);
+  const control = (card, label) => card.components.flatMap(row => row.components).find(item => item.label?.startsWith(label));
+  const click = (card, label) => {
+    const item = control(card, label);
+    assert.ok(item, label);
+    return { ...button, customId: item.custom_id };
+  };
+  const receipt = card => card.content.match(/收據 #\d+/)?.[0];
+  const old = new Map();
+  for (const player of [ready, used]) {
+    completeTutorial(game, player);
+    for (const action of ['life-fish', 'pet-dragon-invite', 'heart-enter', 'heart-fight']) assert.ok(act(player, action).receipt);
+    const { profile } = read(player);
+    const { battle } = profile.expedition;
+    Object.assign(profile.expedition, { battle: { ...battle, wave: battle.waves.length - 1 }, enemyHealth: 7 });
+    old.set(player, profile);
+  }
+  Object.assign(old.get(used).expedition, { assist: '火花', round: 1 });
+  game.close();
+  const db = new DatabaseSync(file);
+  const save = db.prepare('UPDATE saves SET profile = ? WHERE player = ?');
+  for (const [player, profile] of old) save.run(JSON.stringify(profile), player);
+  db.close();
+  game = openGame(file, () => basePriceTime, () => assert.fail('resuming combat must not draw again'));
+  assert.deepEqual(read().profile, old.get(ready));
+
+  const spent = await interact(input, used);
+  assert.match(spent.content, /已用過「火花」/);
+  assert.equal(control(spent, '火花'), undefined);
+  const before = read(used);
+  assert.equal(act(used, 'heart-assist-0').receipt, undefined);
+  assert.deepEqual(read(used), before);
+  await interact(click(spent, '防禦'), used);
+  assert.equal(read(used).profile.expedition.enemyHealth, 7);
+  assert.equal(read(used).profile.expedition.burn, undefined);
+
+  const bossCard = await interact();
+  assert.match(bossCard.content, /火花.*首領抵抗灼燒.*每回合傷害降為 1 點.*灼燒 2 回合/);
+  const spark = click(bossCard, '火花');
+  const burned = await interact(spark);
+  assert.equal(read().profile.expedition.enemyHealth, 2);
+  assert.deepEqual(read().profile.expedition.burn, { turns: 2, damage: 1 });
+  const defended = await interact(click(burned, '防禦'));
+  assert.equal(read().profile.expedition.enemyHealth, 1);
+  assert.match(defended.content, /受到 1 點灼燒傷害.*雙兔合擊造成 3 點傷害/);
+  const lastDefense = click(defended, '防禦');
+  const victory = await interact(lastDefense);
+  assert.match(victory.content, /擊倒雙兔工坊統領.*灼燒傷害 1 點/);
+  assert.ok(receipt(victory));
+  const settled = read();
+  assert.equal(settled.profile.expedition.burn, undefined);
+  assert.equal(settled.profile.expedition.result, 'success');
+  assert.equal(receipt(await interact(lastDefense)), receipt(victory));
+  assert.deepEqual(read(), settled);
 });
 
 test('a private red-heart boss telegraphs both strikes, resumes after 05:00 and settles once', async t => {

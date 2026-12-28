@@ -42,13 +42,22 @@ export function companionControlEffect(control, boss) {
   return companionControls[control]?.[boss ? 'boss' : 'normal'];
 }
 
-export function companionPoisonEffect(boss) {
-  const turns = boss ? 1 : 2;
-  const damage = 2;
-  const preview = boss ?
-    `首領抵抗中毒，持續時間縮短為 ${turns} 回合。命中後，下一回合在首領行動前造成 ${damage} 點傷害。` :
-    `命中後中毒 ${turns} 回合，從下一回合起，每回合在敵方行動前造成 ${damage} 點傷害。`;
-  return { turns, damage, preview };
+const companionDamageNames = { poison: '中毒', burn: '灼燒' };
+
+export function companionDamageEffect(kind, boss) {
+  const name = companionDamageNames[kind];
+  const turns = boss && kind === 'poison' ? 1 : 2;
+  const damage = boss && kind === 'burn' ? 1 : 2;
+  const reduction = kind === 'poison' ? `持續時間縮短為 ${turns} 回合` : `每回合傷害降為 ${damage} 點`;
+  const resistance = boss ? `首領抵抗${name}，${reduction}。` : '';
+  const timing = turns === 1 ? `命中後，下一回合在首領行動前造成 ${damage} 點傷害。` :
+    `命中後${name} ${turns} 回合，從下一回合起，每回合在敵方行動前造成 ${damage} 點傷害。`;
+  return { name, turns, damage, resistance, preview: `${resistance}${timing}` };
+}
+
+export function activeCompanionDamageEffect(expedition) {
+  const kind = Object.keys(companionDamageNames).find(key => expedition[key]?.turns > 0);
+  return kind && { ...expedition[kind], kind, name: companionDamageNames[kind] };
 }
 
 function controlledDamage(damage, control) {
@@ -130,6 +139,7 @@ function finish(profile, detail, status, day) {
   const expedition = { ...profile.expedition, phase: 'ended', result: status, detail };
   delete expedition.control;
   delete expedition.poison;
+  delete expedition.burn;
   delete expedition.strikeDelayed;
   delete expedition.paralysisOpening;
   if (status === 'defeat') {
@@ -277,18 +287,20 @@ function fight(profile, expedition, action, day) {
   const reflected = turn.reflectsAttack ? hit : 0;
   enemyHealth = Math.max(0, enemyHealth - (hit - reflected));
   if (reflected) detail += `鏡面把 ${reflected} 點傷害折回你身上。`;
-  let poison = expedition.poison;
-  let poisonDamage = 0;
-  if (poison && enemyHealth) {
-    poisonDamage = Math.min(enemyHealth, poison.damage);
-    enemyHealth -= poisonDamage;
-    poison = { ...poison, turns: poison.turns - 1 };
-    detail += `${enemy.name}受到 ${poisonDamage} 點中毒傷害。`;
+  // Apply existing damage before the enemy acts. The new effect starts next turn.
+  let lingering = activeCompanionDamageEffect(expedition);
+  let lingeringDamage = 0;
+  if (lingering && enemyHealth) {
+    lingeringDamage = Math.min(enemyHealth, lingering.damage);
+    enemyHealth -= lingeringDamage;
+    lingering.turns--;
+    detail += `${enemy.name}受到 ${lingeringDamage} 點${lingering.name}傷害。`;
   }
-  if (assist?.poison && enemyHealth && hit > reflected) {
-    const { turns, damage } = companionPoisonEffect(turn.boss);
-    poison = { turns, damage };
-    detail += turn.boss ? `首領抵抗中毒，持續時間縮短為 ${turns} 回合。` : `${enemy.name}中毒 ${turns} 回合。`;
+  if (assist?.damageEffect && enemyHealth && hit > reflected) {
+    const kind = assist.damageEffect;
+    const { name, turns, damage, resistance } = companionDamageEffect(kind, turn.boss);
+    lingering = { kind, name, turns, damage };
+    detail += resistance || `${enemy.name}${name} ${turns} 回合。`;
   }
   let control = expedition.control;
   if (assist?.control && enemyHealth && hit > reflected) {
@@ -321,8 +333,11 @@ function fight(profile, expedition, action, day) {
     health, enemyHealth, round: expedition.round + 1, detail } };
   if (control && !spentControl && enemyHealth) next.expedition.control = control;
   else delete next.expedition.control;
-  if (enemyHealth && poison?.turns > 0) next.expedition.poison = poison;
-  else delete next.expedition.poison;
+  if (lingering) {
+    const { kind, turns, damage } = lingering;
+    if (enemyHealth && turns > 0) next.expedition[kind] = { turns, damage };
+    else delete next.expedition[kind];
+  }
   if (spentControl?.mode === 'delay') next.expedition.strikeDelayed = true;
   if (spentControl?.mode === 'cancel') next.expedition.paralysisOpening = true;
   else delete next.expedition.paralysisOpening;
@@ -337,7 +352,7 @@ function fight(profile, expedition, action, day) {
     const { battle } = expedition;
     const following = battle?.waves[battle.wave + 1];
     if (!following) {
-      const outcome = `擊倒${enemy.name}${poisonDamage ? `　中毒傷害 ${poisonDamage} 點` : ''}`;
+      const outcome = `擊倒${enemy.name}${lingeringDamage ? `　${lingering.name}傷害 ${lingeringDamage} 點` : ''}`;
       return finish(next, outcome, 'success', day);
     }
 
