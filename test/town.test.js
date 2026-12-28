@@ -1329,6 +1329,115 @@ test('a legacy dragon save previews weaker boss burns and does not restore a spe
   assert.deepEqual(read(), settled);
 });
 
+test('golden chick pecks preview bleeding and resistances, and survive save reloads without duplicate damage', async t => {
+  const directory = mkdtempSync(join(tmpdir(), 'duskbell-chick-bleed-'));
+  const file = join(directory, 'test.sqlite');
+  let now = Date.parse('2026-12-27T04:59:59.999+08:00');
+  let game = openGame(file, () => now, () => 0.9);
+  t.after(() => {
+    game.close();
+    rmSync(directory, { recursive: true });
+  });
+
+  const ready = '42';
+  const boss = '43';
+  const spent = '44';
+  const read = (player = ready) => game.read(player);
+  const act = (action, player = ready) => game.apply(player, read(player).version, action);
+  const interact = (event = input, player = ready) => respond({ ...event, user: { id: player } }, app, scope, game);
+  const control = (card, label) => card.components.flatMap(row => row.components).find(item => item.label?.startsWith(label));
+  const click = (card, label) => {
+    const item = control(card, label);
+    assert.ok(item, label);
+    return { ...button, customId: item.custom_id };
+  };
+  const receipt = card => card.content.match(/收據 #\d+/)?.[0];
+  const old = new Map();
+  for (const player of [ready, boss, spent]) {
+    completeTutorial(game, player);
+    assert.equal(act('pet-chick-invite', player).receipt, undefined);
+    for (const action of ['life-gather', 'life-craft', 'pet-chick-invite', 'heart-enter', 'heart-fight']) {
+      assert.ok(act(action, player).receipt, action);
+    }
+    const { profile } = read(player);
+    const { expedition } = profile;
+    if (player === boss) {
+      const { battle } = expedition;
+      Object.assign(expedition, { battle: { ...battle, wave: battle.waves.length - 1 }, enemyHealth: 7 });
+    } else {
+      delete expedition.battle;
+      expedition.enemyHealth = 14;
+    }
+    if (player === spent) Object.assign(expedition, { assist: '啄擊', round: 1 });
+    old.set(player, profile);
+  }
+  game.close();
+  const db = new DatabaseSync(file);
+  const save = db.prepare('UPDATE saves SET profile = ? WHERE player = ?');
+  for (const [player, profile] of old) save.run(JSON.stringify(profile), player);
+  db.close();
+  const resume = () => openGame(file, () => now, () => assert.fail('resuming combat must not draw again'));
+  game = resume();
+  assert.deepEqual(read().profile, old.get(ready));
+
+  const spentCard = await interact(input, spent);
+  assert.equal(control(spentCard, '啄擊'), undefined);
+  assert.match(spentCard.content, /已用過「啄擊」/);
+  assert.equal(act('heart-assist-0', spent).receipt, undefined);
+  await interact(click(spentCard, '防禦'), spent);
+  assert.equal(read(spent).profile.expedition.enemyHealth, 14);
+  assert.equal(read(spent).profile.expedition.bleed, undefined);
+
+  const first = await interact();
+  assert.match(first.content, /啄擊.*命中後流血 3 回合.*下一回合起.*1 點傷害/);
+  const peck = click(first, '啄擊 · 傷害 +3');
+  const pecked = await interact(peck);
+  assert.ok(receipt(pecked));
+  assert.equal(read().profile.expedition.enemyHealth, 9);
+  assert.deepEqual(read().profile.expedition.bleed, { turns: 3, damage: 1 });
+  game.close();
+  now++;
+  game = resume();
+  const pending = read();
+  assert.notEqual(pending.day, pending.profile.expedition.day);
+  assert.equal(receipt(await interact(peck)), receipt(pecked));
+  assert.deepEqual(read(), pending);
+  const defense = click(await interact(), '防禦');
+  const defended = await interact(defense);
+  assert.match(defended.content, /受到 1 點流血傷害[\s\S]*還會流血 2 回合/);
+  assert.equal(read().profile.expedition.enemyHealth, 8);
+  const firstTick = read();
+  assert.ok(receipt(defended));
+  assert.equal(receipt(await interact(defense)), receipt(defended));
+  assert.deepEqual(read(), firstTick);
+  const second = await interact(click(defended, '防禦'));
+  assert.equal(read().profile.expedition.enemyHealth, 7);
+  assert.deepEqual(read().profile.expedition.bleed, { turns: 1, damage: 1 });
+  const salve = click(second, '抹藥膏');
+  const healed = await interact(salve);
+  const expired = read();
+  assert.equal(expired.profile.expedition.health, 12);
+  assert.equal(expired.profile.expedition.enemyHealth, 6);
+  assert.equal(expired.profile.expedition.bleed, undefined);
+  assert.equal(receipt(await interact(salve)), receipt(healed));
+  assert.deepEqual(read(), expired);
+
+  const bossCard = await interact(input, boss);
+  assert.match(bossCard.content, /啄擊.*首領抵抗流血.*縮短為 2 回合.*1 點傷害/);
+  const bossPecked = await interact(click(bossCard, '啄擊'), boss);
+  assert.deepEqual(read(boss).profile.expedition.bleed, { turns: 2, damage: 1 });
+  const bossDefended = await interact(click(bossPecked, '防禦'), boss);
+  const finalDefense = click(bossDefended, '防禦');
+  const victory = await interact(finalDefense, boss);
+  assert.match(victory.content, /擊倒雙兔工坊統領.*流血傷害 1 點/);
+  const settled = read(boss);
+  assert.equal(settled.profile.expedition.result, 'success');
+  assert.equal(settled.profile.expedition.bleed, undefined);
+  assert.ok(receipt(victory));
+  assert.equal(receipt(await interact(finalDefense, boss)), receipt(victory));
+  assert.deepEqual(read(boss), settled);
+});
+
 test('a private red-heart boss telegraphs both strikes, resumes after 05:00 and settles once', async t => {
   const directory = mkdtempSync(join(tmpdir(), 'red-heart-boss-'));
   const file = join(directory, 'test.sqlite');

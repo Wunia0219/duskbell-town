@@ -23,7 +23,7 @@ const moves = {
   frog: [skill('鼓舞', 1, 0, 3), skill('王室威壓', 2, 4), skill('朕命令你跪下', 2, 8)],
   cat: [skill('夜視', 2, 1), skill('靈體閃避', 0, 8), skill('九命庇護', 0, 5, 5)],
   mushroom: [skill('尖叫', 2, 1), skill('致盲孢子', 1, 6, 0, 'blind'), skill('麻痺孢子', 2, 8, 0, 'paralyze')],
-  chick: [skill('啄擊', 3), skill('金光閃耀', 2, 4), skill('黃金黎明', 3, 0, 6)],
+  chick: [{ ...skill('啄擊', 3), damageEffect: 'bleed' }, skill('金光閃耀', 2, 4), skill('黃金黎明', 3, 0, 6)],
   stone: [skill('沉默不語', 0, 4), skill('堅硬', 0, 8), skill('堅不可摧', 1, 8, 2)]
 };
 

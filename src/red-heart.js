@@ -42,13 +42,16 @@ export function companionControlEffect(control, boss) {
   return companionControls[control]?.[boss ? 'boss' : 'normal'];
 }
 
-const companionDamageNames = { poison: '中毒', burn: '灼燒' };
+const companionDamageRules = {
+  poison: { name: '中毒', normal: { turns: 2, damage: 2 }, boss: { turns: 1, damage: 2 } },
+  burn: { name: '灼燒', normal: { turns: 2, damage: 2 }, boss: { turns: 2, damage: 1 } },
+  bleed: { name: '流血', normal: { turns: 3, damage: 1 }, boss: { turns: 2, damage: 1 } }
+};
 
 export function companionDamageEffect(kind, boss) {
-  const name = companionDamageNames[kind];
-  const turns = boss && kind === 'poison' ? 1 : 2;
-  const damage = boss && kind === 'burn' ? 1 : 2;
-  const reduction = kind === 'poison' ? `持續時間縮短為 ${turns} 回合` : `每回合傷害降為 ${damage} 點`;
+  const { name, normal, boss: resisted } = companionDamageRules[kind];
+  const { turns, damage } = boss ? resisted : normal;
+  const reduction = resisted.turns < normal.turns ? `持續時間縮短為 ${turns} 回合` : `每回合傷害降為 ${damage} 點`;
   const resistance = boss ? `首領抵抗${name}，${reduction}。` : '';
   const timing = turns === 1 ? `命中後，下一回合在首領行動前造成 ${damage} 點傷害。` :
     `命中後${name} ${turns} 回合，從下一回合起，每回合在敵方行動前造成 ${damage} 點傷害。`;
@@ -56,8 +59,8 @@ export function companionDamageEffect(kind, boss) {
 }
 
 export function activeCompanionDamageEffect(expedition) {
-  const kind = Object.keys(companionDamageNames).find(key => expedition[key]?.turns > 0);
-  return kind && { ...expedition[kind], kind, name: companionDamageNames[kind] };
+  const kind = Object.keys(companionDamageRules).find(key => expedition[key]?.turns > 0);
+  return kind && { ...expedition[kind], kind, name: companionDamageRules[kind].name };
 }
 
 function controlledDamage(damage, control) {
@@ -138,8 +141,7 @@ export function combatTurn(expedition) {
 function finish(profile, detail, status, day) {
   const expedition = { ...profile.expedition, phase: 'ended', result: status, detail };
   delete expedition.control;
-  delete expedition.poison;
-  delete expedition.burn;
+  for (const kind of Object.keys(companionDamageRules)) delete expedition[kind];
   delete expedition.strikeDelayed;
   delete expedition.paralysisOpening;
   if (status === 'defeat') {
