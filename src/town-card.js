@@ -11,7 +11,7 @@ import { canOpenGuildLedger, guildLedgerActionUsesDay, guildLedgerScene } from '
 import { canOpenPropRoom, propRoomActionUsesDay, propRoomScene } from './prop-room.js';
 import { canOpenLanternReport, lanternReportActionUsesDay, lanternReportScene } from './lantern-report.js';
 import { travelBook } from './travel-book.js';
-import { breadHealing, combatTurn, companionControlEffect, maxHealth, salveHealing } from './red-heart.js';
+import { breadHealing, combatTurn, companionControlEffect, companionPoisonEffect, maxHealth, salveHealing } from './red-heart.js';
 import { availableProfessionResponse } from './professions.js';
 import { hasCourtBattles, isBossEncounter, isEliteEncounter, weeklyEliteLimit, weeklyEliteReward } from './court-battles.js';
 import { battleRecord, bossAttackMultiplier, canUseBossSupport, recoveryFees, supportDeaths } from './battle-recovery.js';
@@ -205,13 +205,17 @@ function expeditionScene(profile, day, page, tariff) {
       }
       const assists = expedition.assist ? [] : availableSkills(profile);
       if (assists.length) lines.push('-# 這趟戰鬥可請夥伴援護一次，與你一起攻擊。減傷只在當回合生效。');
-      const controllingAssists = assists.filter(move => move.control);
-      for (const move of controllingAssists) {
-        const effect = companionControlEffect(move.control, turn.boss);
+      const specialAssists = assists.filter(move => move.control || move.poison);
+      for (const move of specialAssists) {
+        const effect = move.poison ? companionPoisonEffect(turn.boss) : companionControlEffect(move.control, turn.boss);
         lines.push(`**${move.name}**　${effect.preview}`);
       }
-      if (controllingAssists.length && turn.reflectsAttack) lines.push('這回合合擊會被反射，無法附加控場。');
+      if (specialAssists.length && turn.reflectsAttack) lines.push('這回合合擊會被反射，無法對敵人附加效果。');
       if (turn.control) lines.push(`**控場**　${enemy.name}受到${turn.control.name}，效果會在下一次出招時結算。`);
+      if (expedition.poison) {
+        const { turns, damage } = expedition.poison;
+        lines.push(`**中毒**　${enemy.name}還會中毒 ${turns} 回合，每回合在敵方行動前受到 ${damage} 點傷害。`);
+      }
       if (expedition.assist) lines.push(`這趟已用過「${expedition.assist}」。`);
       return { lines, expedition, actions, supplies, assists };
     }

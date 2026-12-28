@@ -42,6 +42,15 @@ export function companionControlEffect(control, boss) {
   return companionControls[control]?.[boss ? 'boss' : 'normal'];
 }
 
+export function companionPoisonEffect(boss) {
+  const turns = boss ? 1 : 2;
+  const damage = 2;
+  const preview = boss ?
+    `首領抵抗中毒，持續時間縮短為 ${turns} 回合。命中後，下一回合在首領行動前造成 ${damage} 點傷害。` :
+    `命中後中毒 ${turns} 回合，從下一回合起，每回合在敵方行動前造成 ${damage} 點傷害。`;
+  return { turns, damage, preview };
+}
+
 function controlledDamage(damage, control) {
   if (control?.mode === 'delay' || control?.mode === 'miss' || control?.mode === 'cancel') return 0;
   if (control?.mode === 'weaken') return Math.ceil(damage / 2);
@@ -120,6 +129,7 @@ export function combatTurn(expedition) {
 function finish(profile, detail, status, day) {
   const expedition = { ...profile.expedition, phase: 'ended', result: status, detail };
   delete expedition.control;
+  delete expedition.poison;
   delete expedition.strikeDelayed;
   delete expedition.paralysisOpening;
   if (status === 'defeat') {
@@ -267,6 +277,19 @@ function fight(profile, expedition, action, day) {
   const reflected = turn.reflectsAttack ? hit : 0;
   enemyHealth = Math.max(0, enemyHealth - (hit - reflected));
   if (reflected) detail += `鏡面把 ${reflected} 點傷害折回你身上。`;
+  let poison = expedition.poison;
+  let poisonDamage = 0;
+  if (poison && enemyHealth) {
+    poisonDamage = Math.min(enemyHealth, poison.damage);
+    enemyHealth -= poisonDamage;
+    poison = { ...poison, turns: poison.turns - 1 };
+    detail += `${enemy.name}受到 ${poisonDamage} 點中毒傷害。`;
+  }
+  if (assist?.poison && enemyHealth && hit > reflected) {
+    const { turns, damage } = companionPoisonEffect(turn.boss);
+    poison = { turns, damage };
+    detail += turn.boss ? `首領抵抗中毒，持續時間縮短為 ${turns} 回合。` : `${enemy.name}中毒 ${turns} 回合。`;
+  }
   let control = expedition.control;
   if (assist?.control && enemyHealth && hit > reflected) {
     const effect = companionControlEffect(assist.control, turn.boss);
@@ -298,6 +321,8 @@ function fight(profile, expedition, action, day) {
     health, enemyHealth, round: expedition.round + 1, detail } };
   if (control && !spentControl && enemyHealth) next.expedition.control = control;
   else delete next.expedition.control;
+  if (enemyHealth && poison?.turns > 0) next.expedition.poison = poison;
+  else delete next.expedition.poison;
   if (spentControl?.mode === 'delay') next.expedition.strikeDelayed = true;
   if (spentControl?.mode === 'cancel') next.expedition.paralysisOpening = true;
   else delete next.expedition.paralysisOpening;
@@ -311,7 +336,10 @@ function fight(profile, expedition, action, day) {
   if (!enemyHealth) {
     const { battle } = expedition;
     const following = battle?.waves[battle.wave + 1];
-    if (!following) return finish(next, `擊倒${enemy.name}`, 'success', day);
+    if (!following) {
+      const outcome = `擊倒${enemy.name}${poisonDamage ? `　中毒傷害 ${poisonDamage} 點` : ''}`;
+      return finish(next, outcome, 'success', day);
+    }
 
     const waveDetail = `${detail}擊倒${enemy.name}。${following.name}接著擋在前方。`;
     next.expedition = { ...next.expedition, battle: { ...battle, wave: battle.wave + 1 },
