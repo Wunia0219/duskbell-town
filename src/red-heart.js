@@ -23,6 +23,13 @@ const tidePhases = [
   { label: '退潮', power: 2, hint: '水退後露出破綻，攻擊傷害 +2。' }
 ];
 const paralysisOpeningDamage = 1;
+
+function fearEffect(reduction, resisted = false) {
+  const resistance = resisted ? '首領抵抗恐懼。' : '';
+  const preview = `${resistance}命中後，恐懼持續到本波下一次出招（包含本回合尚未施放的招式），該招傷害減少 ${reduction} 點，最低 0 點。`;
+  return { mode: 'reduce', name: '恐懼', reduction, preview };
+}
+
 const companionControls = {
   slow: {
     normal: { mode: 'delay', name: '減速', preview: '命中後，敵人的下一次招式延後一回合。' },
@@ -35,7 +42,8 @@ const companionControls = {
   paralyze: {
     normal: { mode: 'cancel', name: '麻痺', preview: `命中後，敵人的下一次招式中止，下一回合攻擊傷害 +${paralysisOpeningDamage}。` },
     boss: { mode: 'immune', name: '麻痺', preview: '首領免疫麻痺，招式照常出手，也不會出現麻痺破綻。' }
-  }
+  },
+  fear: { normal: fearEffect(3), boss: fearEffect(1, true) }
 };
 
 export function companionControlEffect(control, boss) {
@@ -66,6 +74,7 @@ export function activeCompanionDamageEffect(expedition) {
 function controlledDamage(damage, control) {
   if (control?.mode === 'delay' || control?.mode === 'miss' || control?.mode === 'cancel') return 0;
   if (control?.mode === 'weaken') return Math.ceil(damage / 2);
+  if (control?.mode === 'reduce') return Math.max(0, damage - control.reduction);
   return damage;
 }
 
@@ -320,6 +329,9 @@ function fight(profile, expedition, action, day) {
   if (spentControl?.mode === 'weaken') detail += '首領抵抗致盲，這次招式傷害減半。';
   if (spentControl?.mode === 'cancel') {
     detail += `${enemy.name}的${turn.strikeName}因麻痺中止。下一回合攻擊傷害 +${paralysisOpeningDamage}。`;
+  }
+  if (spentControl?.mode === 'reduce') {
+    detail += `${enemy.name}的${turn.strikeName}因恐懼降低威力（傷害 −${spentControl.reduction}，最低 0）。`;
   }
   const incoming = defending ? enemyTurn.guarded : enemyTurn.damage;
   const damage = enemyHealth === 0 ? 0 : Math.max(0, incoming - (assist?.guard ?? 0));

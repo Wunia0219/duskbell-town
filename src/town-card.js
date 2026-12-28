@@ -214,7 +214,11 @@ function expeditionScene(profile, day, page, tariff) {
         lines.push(`**${move.name}**　${effect.preview}`);
       }
       if (specialAssists.length && turn.reflectsAttack) lines.push('這回合合擊會被反射，無法對敵人附加效果。');
-      if (turn.control) lines.push(`**控場**　${enemy.name}受到${turn.control.name}，效果會在下一次出招時結算。`);
+      if (turn.control) {
+        const { name, reduction } = turn.control;
+        const timing = reduction ? `下一次招式傷害減少 ${reduction} 點，結算後解除。` : '效果會在下一次出招時結算。';
+        lines.push(`**控場**　${enemy.name}受到${name}，${timing}`);
+      }
       const lingering = activeCompanionDamageEffect(expedition);
       if (lingering) {
         const { name, turns, damage } = lingering;

@@ -1159,6 +1159,110 @@ test('paralyzing spores unlock at 700, preview boss immunity and survive replay 
   assert.equal(control(card, '麻痺孢子'), undefined);
 });
 
+test('royal pressure unlocks at 300 and weakens only the next strike across legacy saves and replay', async t => {
+  const directory = mkdtempSync(join(tmpdir(), 'duskbell-royal-pressure-'));
+  const file = join(directory, 'test.sqlite');
+  let now = Date.parse('2026-12-27T04:59:59.999+08:00');
+  let game = openGame(file, () => now, () => 0.5);
+  t.after(() => {
+    game.close();
+    rmSync(directory, { recursive: true });
+  });
+
+  const ready = '42';
+  const locked = '43';
+  const boss = '44';
+  const spent = '45';
+  const read = (player = ready) => game.read(player);
+  const act = (action, player = ready) => game.apply(player, read(player).version, action);
+  const interact = (event = input, player = ready) => respond({ ...event, user: { id: player } }, app, scope, game);
+  const control = (card, label) => card.components.flatMap(row => row.components).find(item => item.label?.startsWith(label));
+  const click = (card, label) => {
+    const item = control(card, label);
+    assert.ok(item, label);
+    return { ...button, customId: item.custom_id };
+  };
+  const press = (card, label, player = ready) => interact(click(card, label), player);
+  const receipt = card => card.content.match(/收據 #\d+/)?.[0];
+
+  const battle = drawCourtBattle('heart', () => 0.9);
+  const old = new Map();
+  for (const [player, bond] of [[ready, 300], [locked, 299], [boss, 300], [spent, 300]]) {
+    completeTutorial(game, player);
+    for (const action of ['heart-enter', 'heart-fight']) assert.ok(act(action, player).receipt);
+    const { profile, day } = read(player);
+    profile.companion = 'frog';
+    profile.friends = { frog: { bond, joined: day } };
+    if (player === boss) {
+      Object.assign(profile.expedition, { battle: { ...battle, wave: battle.waves.length - 1 },
+        enemyHealth: battle.waves.at(-1).health, round: 1 });
+    } else {
+      delete profile.expedition.battle;
+      Object.assign(profile.expedition, { enemyHealth: 14, round: 2 });
+    }
+    if (player === spent) Object.assign(profile.expedition, { round: 1, assist: '王室威壓' });
+    old.set(player, profile);
+  }
+  game.close();
+  const db = new DatabaseSync(file);
+  const save = db.prepare('UPDATE saves SET profile = ? WHERE player = ?');
+  for (const [player, profile] of old) save.run(JSON.stringify(profile), player);
+  db.close();
+  const resume = () => openGame(file, () => now, () => assert.fail('resuming combat must not draw again'));
+  game = resume();
+  assert.deepEqual(read().profile, old.get(ready));
+
+  const beforeLocked = read(locked);
+  assert.equal(control(await interact(input, locked), '王室威壓'), undefined);
+  assert.equal(act('heart-assist-1', locked).receipt, undefined);
+  assert.deepEqual(read(locked), beforeLocked);
+  const spentCard = await interact(input, spent);
+  assert.match(spentCard.content, /已用過「王室威壓」/);
+  assert.equal(control(spentCard, '王室威壓'), undefined);
+  await press(spentCard, '防禦', spent);
+  assert.equal(read(spent).profile.expedition.health, 10);
+  assert.equal(read(spent).profile.expedition.control, undefined);
+
+  const bossCard = await interact(input, boss);
+  assert.match(bossCard.content, /王室威壓.*首領抵抗恐懼.*本波下一次出招.*該招傷害減少 1 點/);
+  const resisted = await press(bossCard, '王室威壓', boss);
+  assert.match(resisted.content, /雙兔合擊因恐懼降低威力.*雙兔合擊造成 7 點傷害/);
+  assert.equal(read(boss).profile.expedition.health, 5);
+  assert.equal(read(boss).profile.expedition.control, undefined);
+
+  const first = await interact();
+  assert.match(first.content, /王室威壓.*恐懼持續到本波下一次出招.*該招傷害減少 3 點/);
+  const pressure = click(first, '王室威壓 · 傷害 +2、減傷 4');
+  const frightened = await interact(pressure);
+  assert.ok(receipt(frightened));
+  assert.match(frightened.content, /受到恐懼.*下一次招式傷害減少 3 點，結算後解除/);
+  assert.equal(read().profile.expedition.control, 'fear');
+  assert.equal(read().profile.expedition.enemyHealth, 7);
+  game.close();
+  now++;
+  game = resume();
+  const pending = read();
+  assert.notEqual(pending.day, pending.profile.expedition.day);
+  assert.equal(receipt(await interact(pressure)), receipt(frightened));
+  assert.deepEqual(read(), pending);
+
+  const warned = await press(await interact(), '防禦');
+  assert.equal(read().profile.expedition.control, 'fear');
+  assert.match(warned.content, /重擊將造成 5 點傷害，防禦可降至 0 點/);
+  const attack = click(warned, '攻擊');
+  let card = await interact(attack);
+  assert.match(card.content, /重擊因恐懼降低威力.*重擊造成 5 點傷害/);
+  const resolved = read();
+  assert.equal(resolved.profile.expedition.health, 7);
+  assert.equal(resolved.profile.expedition.control, undefined);
+  assert.ok(receipt(card));
+  assert.equal(receipt(await interact(attack)), receipt(card));
+  assert.deepEqual(read(), resolved);
+  for (let i = 0; i < 3; i++) card = await press(card, '防禦');
+  assert.equal(read().profile.expedition.health, 5);
+  assert.equal(control(card, '王室威壓'), undefined);
+});
+
 test('a chest companion previews poison, resumes legacy combat and records poison turns only once', async t => {
   const directory = mkdtempSync(join(tmpdir(), 'duskbell-companion-poison-'));
   const file = join(directory, 'test.sqlite');

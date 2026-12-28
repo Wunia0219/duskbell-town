@@ -63,7 +63,7 @@ test('all 24 assists respect thresholds, prevent repeat use and apply stated dam
       if (count < 3) assert.equal(advanceRedHeart(profile, `heart-assist-${count}`), null);
       for (const [i, move] of moves.entries()) {
         const result = advanceRedHeart(profile, `heart-assist-${i}`).profile;
-        const damage = move.control ? 0 : Math.max(0, 8 - move.guard);
+        const damage = move.control === 'fear' ? 1 : move.control ? 0 : Math.max(0, 8 - move.guard);
         assert.equal(result.expedition.health, Math.max(0, 6 + move.heal - damage));
         assert.equal(result.expedition.enemyHealth, 14 - 2 - move.bonus);
         assert.equal(result.expedition.assist, move.name);
@@ -109,6 +109,16 @@ test('all four boss final waves apply companion effect resistance with every bat
       assert.equal(resisted.control, undefined);
       assert.equal(resisted.paralysisOpening, undefined);
 
+      const frog = { ...profile, companion: 'frog', friends: { frog: { bond: 300 } } };
+      const frightened = advanceRedHeart(frog, 'heart-assist-1').profile;
+      assert.equal(frightened.expedition.control, 'fear');
+      const fearfulStrike = combatTurn(frightened.expedition);
+      assert.equal(fearfulStrike.damage, Math.max(0, normal.damage - 1));
+      assert.equal(fearfulStrike.guarded, Math.max(0, normal.guarded - 1));
+      const afterFear = advanceRedHeart(frightened, 'heart-defend').profile.expedition;
+      assert.equal(afterFear.health, 12 - fearfulStrike.guarded);
+      assert.equal(afterFear.control, undefined);
+
       for (const [companion, effect, turns, damage] of [
         ['chest', 'poison', 1, 2], ['dragon', 'burn', 2, 1], ['chick', 'bleed', 2, 1]
       ]) {
@@ -138,6 +148,24 @@ test('a reflected companion attack keeps its existing damage and guard without b
   assert.equal(assisted.health, 7);
   assert.equal(assisted.control, undefined);
   assert.match(assisted.detail, /鏡面把 3 點傷害折回/);
+});
+
+test('fear waits through a tethered strike and clears when the next strike resolves', () => {
+  const battle = drawCourtBattle('club', () => 0.9);
+  const profile = { stage: 'complete', companion: 'frog', friends: { frog: { bond: 300 } },
+    expedition: { phase: 'fight', court: 'club', battle: { ...battle, wave: battle.waves.length - 1 },
+      health: 12, enemyHealth: battle.waves.at(-1).health, round: 4, tethered: true } };
+  let result = advanceRedHeart(profile, 'heart-assist-1').profile;
+  assert.match(result.expedition.detail, /纜繩拉緊/);
+  for (const round of [5, 6, 7]) {
+    assert.equal(result.expedition.round, round);
+    assert.equal(result.expedition.control, 'fear');
+    assert.equal(result.expedition.health, 12);
+    result = advanceRedHeart(result, 'heart-defend').profile;
+  }
+  assert.match(result.expedition.detail, /潮牆拍岸因恐懼降低威力/);
+  assert.equal(result.expedition.health, 10);
+  assert.equal(result.expedition.control, undefined);
 });
 
 for (const [companion, effect, label, turns, damage] of [
