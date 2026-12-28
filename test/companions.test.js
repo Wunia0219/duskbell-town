@@ -71,6 +71,7 @@ test('all 24 assists respect thresholds, prevent repeat use and apply stated dam
         assert.equal(result.expedition.poison, undefined);
         assert.equal(result.expedition.burn, undefined);
         assert.equal(result.expedition.bleed, undefined);
+        assert.equal(result.expedition.curse, undefined);
         assert.equal(result.expedition.paralysisOpening, move.control === 'paralyze' ? true : undefined);
         assert.equal(advanceRedHeart(result, 'heart-assist-0'), null);
       }
@@ -133,6 +134,15 @@ test('all four boss final waves apply companion effect resistance with every bat
           assert.deepEqual(affected.expedition[effect], remaining ? { turns: remaining, damage } : undefined);
         }
       }
+
+      const cat = { ...profile, companion: 'cat', friends: { cat: { bond: 0 } } };
+      const cursed = advanceRedHeart(cat, 'heart-assist-0').profile;
+      assert.equal(cursed.expedition.enemyHealth, expedition.enemyHealth - combatTurn(expedition).attack - 2);
+      assert.deepEqual(cursed.expedition.curse, { turns: 1, attackBonus: 2 });
+      assert.equal(combatTurn(cursed.expedition).attack, normal.attack + 2);
+      const afterCurse = advanceRedHeart(cursed, 'heart-defend').profile.expedition;
+      assert.equal(afterCurse.enemyHealth, cursed.expedition.enemyHealth);
+      assert.equal(afterCurse.curse, undefined);
     }
   }
 });
@@ -166,6 +176,37 @@ test('fear waits through a tethered strike and clears when the next strike resol
   assert.match(result.expedition.detail, /潮牆拍岸因恐懼降低威力/);
   assert.equal(result.expedition.health, 10);
   assert.equal(result.expedition.control, undefined);
+});
+
+test('curse amplifies hits on its target and clears on a wave change or expiration', () => {
+  const battle = drawCourtBattle('heart', () => 0.9);
+  const profile = { stage: 'complete', companion: 'cat', friends: { cat: { bond: 0 } },
+    expedition: { phase: 'fight', court: 'heart', battle, health: 12, enemyHealth: battle.waves[0].health, round: 0 } };
+  const cursed = advanceRedHeart(profile, 'heart-assist-0').profile;
+  assert.deepEqual(cursed.expedition.curse, { turns: 2, attackBonus: 2 });
+  assert.equal(advanceRedHeart(cursed, 'heart-retreat').profile.expedition.curse, undefined);
+  const nextWave = advanceRedHeart(cursed, 'heart-attack').profile.expedition;
+  assert.equal(nextWave.battle.wave, 1);
+  assert.equal(nextWave.health, 12);
+  assert.equal(nextWave.enemyHealth, battle.waves[1].health);
+  assert.equal(nextWave.curse, undefined);
+  const killedByAssist = advanceRedHeart({ ...profile, expedition: { ...profile.expedition, enemyHealth: 4 } },
+    'heart-assist-0').profile.expedition;
+  assert.equal(killedByAssist.battle.wave, 1);
+  assert.equal(killedByAssist.curse, undefined);
+
+  const mirrors = drawCourtBattle('diamond', () => 0.9);
+  const mirror = { ...profile, expedition: { ...profile.expedition, court: 'diamond',
+    battle: { ...mirrors, wave: mirrors.waves.length - 1 }, enemyHealth: mirrors.waves.at(-1).health } };
+  const cursedMirror = advanceRedHeart(mirror, 'heart-assist-0').profile;
+  const reflected = advanceRedHeart(cursedMirror, 'heart-attack').profile.expedition;
+  assert.equal(reflected.enemyHealth, cursedMirror.expedition.enemyHealth);
+  assert.match(reflected.detail, /鏡面把 2 點傷害折回/);
+  assert.equal(reflected.curse, undefined);
+  const reflectedAssist = advanceRedHeart({ ...mirror, expedition: { ...mirror.expedition, round: 1 } },
+    'heart-assist-0').profile.expedition;
+  assert.equal(reflectedAssist.enemyHealth, mirror.expedition.enemyHealth);
+  assert.equal(reflectedAssist.curse, undefined);
 });
 
 for (const [companion, effect, label, turns, damage] of [

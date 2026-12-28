@@ -53,22 +53,30 @@ export function companionControlEffect(control, boss) {
 const companionDamageRules = {
   poison: { name: '中毒', normal: { turns: 2, damage: 2 }, boss: { turns: 1, damage: 2 } },
   burn: { name: '灼燒', normal: { turns: 2, damage: 2 }, boss: { turns: 2, damage: 1 } },
-  bleed: { name: '流血', normal: { turns: 3, damage: 1 }, boss: { turns: 2, damage: 1 } }
+  bleed: { name: '流血', normal: { turns: 3, damage: 1 }, boss: { turns: 2, damage: 1 } },
+  curse: { name: '詛咒', normal: { turns: 2, attackBonus: 2 }, boss: { turns: 1, attackBonus: 2 } }
 };
 
 export function companionDamageEffect(kind, boss) {
   const { name, normal, boss: resisted } = companionDamageRules[kind];
-  const { turns, damage } = boss ? resisted : normal;
+  const status = boss ? resisted : normal;
+  const { turns, damage, attackBonus } = status;
   const reduction = resisted.turns < normal.turns ? `持續時間縮短為 ${turns} 回合` : `每回合傷害降為 ${damage} 點`;
   const resistance = boss ? `首領抵抗${name}，${reduction}。` : '';
-  const timing = turns === 1 ? `命中後，下一回合在首領行動前造成 ${damage} 點傷害。` :
-    `命中後${name} ${turns} 回合，從下一回合起，每回合在敵方行動前造成 ${damage} 點傷害。`;
-  return { name, turns, damage, resistance, preview: `${resistance}${timing}` };
+  let timing;
+  if (attackBonus) {
+    timing = `命中後詛咒 ${turns} 回合，從下一回合起，你的攻擊命中時傷害 +${attackBonus}。防禦或使用補給也會消耗回合。`;
+  } else if (turns === 1) {
+    timing = `命中後，下一回合在首領行動前造成 ${damage} 點傷害。`;
+  } else {
+    timing = `命中後${name} ${turns} 回合，從下一回合起，每回合在敵方行動前造成 ${damage} 點傷害。`;
+  }
+  return { name, status: { ...status }, resistance, preview: `${resistance}${timing}` };
 }
 
 export function activeCompanionDamageEffect(expedition) {
   const kind = Object.keys(companionDamageRules).find(key => expedition[key]?.turns > 0);
-  return kind && { ...expedition[kind], kind, name: companionDamageRules[kind].name };
+  return kind && { kind, name: companionDamageRules[kind].name, status: { ...expedition[kind] } };
 }
 
 function controlledDamage(damage, control) {
@@ -105,8 +113,9 @@ export function combatTurn(expedition) {
   const mirrorSide = mirrors && round === 0 ? ['left', 'right'][(cycle + expedition.battle.wave) % 2] : undefined;
   const exposesSeal = Boolean(mirrorSide && strike.whenExposed);
   const reflectsAttack = mirrors && round === 1 && strike.reflects === true;
+  const curseBonus = !reflectsAttack && expedition.curse?.turns > 0 ? expedition.curse.attackBonus : 0;
   const attack = (round === 2 ? 5 : 2) + (expedition.bonuses?.power ?? 0) + (tide?.power ?? 0) +
-    Number(formationBroken) - Number(shielded) + (expedition.paralysisOpening ? paralysisOpeningDamage : 0);
+    Number(formationBroken) - Number(shielded) + (expedition.paralysisOpening ? paralysisOpeningDamage : 0) + curseBonus;
   const exposed = mirrors && round === 1 && expedition.mirrorExposed && strike.whenExposed;
   const incoming = exposed || strike;
   const { battle } = expedition;
@@ -144,7 +153,8 @@ export function combatTurn(expedition) {
     `對方露出破綻，現在攻擊能造成 ${attack} 點傷害。`
   ][round];
   return { enemy, attack, damage, guarded, intent, canInterrupt, canBreakFormation, formation, formationBroken,
-    shielded, tide, canTether, tethered, mirrorSide, exposesSeal, reflectsAttack, strikeName: strike.name, strikeDue, boss, control };
+    shielded, tide, canTether, tethered, mirrorSide, exposesSeal, reflectsAttack, strikeName: strike.name, strikeDue, boss,
+    control, curseBonus };
 }
 
 function finish(profile, detail, status, day) {
@@ -298,20 +308,24 @@ function fight(profile, expedition, action, day) {
   const reflected = turn.reflectsAttack ? hit : 0;
   enemyHealth = Math.max(0, enemyHealth - (hit - reflected));
   if (reflected) detail += `鏡面把 ${reflected} 點傷害折回你身上。`;
+  if (turn.curseBonus && hit > reflected) detail += `這次命中因詛咒增加 ${turn.curseBonus} 點傷害。`;
   // Apply existing damage before the enemy acts. The new effect starts next turn.
   let lingering = activeCompanionDamageEffect(expedition);
   let lingeringDamage = 0;
   if (lingering && enemyHealth) {
-    lingeringDamage = Math.min(enemyHealth, lingering.damage);
-    enemyHealth -= lingeringDamage;
-    lingering.turns--;
-    detail += `${enemy.name}受到 ${lingeringDamage} 點${lingering.name}傷害。`;
+    lingering.status.turns--;
+    if (lingering.status.damage) {
+      lingeringDamage = Math.min(enemyHealth, lingering.status.damage);
+      enemyHealth -= lingeringDamage;
+      detail += `${enemy.name}受到 ${lingeringDamage} 點${lingering.name}傷害。`;
+    }
   }
   if (assist?.damageEffect && enemyHealth && hit > reflected) {
     const kind = assist.damageEffect;
-    const { name, turns, damage, resistance } = companionDamageEffect(kind, turn.boss);
-    lingering = { kind, name, turns, damage };
-    detail += resistance || `${enemy.name}${name} ${turns} 回合。`;
+    const { name, status, resistance } = companionDamageEffect(kind, turn.boss);
+    lingering = { kind, name, status };
+    const applied = status.attackBonus ? `${enemy.name}受到${name}，持續` : `${enemy.name}${name}`;
+    detail += resistance || `${applied} ${status.turns} 回合。`;
   }
   let control = expedition.control;
   if (assist?.control && enemyHealth && hit > reflected) {
@@ -348,8 +362,8 @@ function fight(profile, expedition, action, day) {
   if (control && !spentControl && enemyHealth) next.expedition.control = control;
   else delete next.expedition.control;
   if (lingering) {
-    const { kind, turns, damage } = lingering;
-    if (enemyHealth && turns > 0) next.expedition[kind] = { turns, damage };
+    const { kind, status } = lingering;
+    if (enemyHealth && status.turns > 0) next.expedition[kind] = status;
     else delete next.expedition[kind];
   }
   if (spentControl?.mode === 'delay') next.expedition.strikeDelayed = true;

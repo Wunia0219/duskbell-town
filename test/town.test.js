@@ -1263,6 +1263,121 @@ test('royal pressure unlocks at 300 and weakens only the next strike across lega
   assert.equal(control(card, '王室威壓'), undefined);
 });
 
+test('ghost cat night vision previews curse, resumes old combat and applies each turn only once', async t => {
+  const directory = mkdtempSync(join(tmpdir(), 'duskbell-ghost-cat-curse-'));
+  const file = join(directory, 'test.sqlite');
+  let now = Date.parse('2026-12-26T04:59:59.999+08:00');
+  let game = openGame(file, () => now, () => 0.5);
+  t.after(() => {
+    game.close();
+    rmSync(directory, { recursive: true });
+  });
+
+  const ready = '42';
+  const boss = '43';
+  const spent = '44';
+  const alone = '45';
+  const read = (player = ready) => game.read(player);
+  const act = (action, player = ready) => game.apply(player, read(player).version, action);
+  const interact = (event = input, player = ready) => respond({ ...event, user: { id: player } }, app, scope, game);
+  const control = (card, label) => card.components.flatMap(row => row.components).find(item => item.label?.startsWith(label));
+  const click = (card, label) => {
+    const item = control(card, label);
+    assert.ok(item, label);
+    return { ...button, customId: item.custom_id };
+  };
+  const press = (card, label, player = ready) => interact(click(card, label), player);
+  const receipt = card => card.content.match(/收據 #\d+/)?.[0];
+
+  for (const player of [ready, boss, spent, alone]) {
+    completeTutorial(game, player);
+    assert.equal(act('pet-cat-invite', player).receipt, undefined);
+    if (player === alone) continue;
+    for (const action of ['heart-enter-diamond', 'heart-investigate', 'heart-observe', 'heart-door', 'pet-cat-invite']) {
+      assert.ok(act(action, player).receipt, action);
+    }
+    assert.equal(read(player).profile.friends.cat.bond, 0);
+  }
+  now += 86_400_000;
+  const battle = drawCourtBattle('heart', () => 0.9);
+  const old = new Map();
+  for (const player of [ready, boss, spent, alone]) {
+    for (const action of ['heart-enter', 'heart-fight']) assert.ok(act(action, player).receipt);
+    const { profile } = read(player);
+    const { expedition } = profile;
+    if (player === boss) {
+      Object.assign(expedition, { battle: { ...battle, wave: battle.waves.length - 1 }, enemyHealth: 8 });
+    } else {
+      delete expedition.battle;
+      expedition.enemyHealth = 14;
+    }
+    if (player === spent) Object.assign(expedition, { assist: '夜視', round: 1 });
+    old.set(player, profile);
+  }
+  game.close();
+  const db = new DatabaseSync(file);
+  const save = db.prepare('UPDATE saves SET profile = ? WHERE player = ?');
+  for (const [player, profile] of old) save.run(JSON.stringify(profile), player);
+  db.close();
+  const resume = () => openGame(file, () => now, () => assert.fail('resuming combat must not draw again'));
+  game = resume();
+  assert.deepEqual(read().profile, old.get(ready));
+
+  for (const player of [alone, spent]) {
+    const before = read(player);
+    assert.equal(control(await interact(input, player), '夜視'), undefined);
+    assert.equal(act('heart-assist-0', player).receipt, undefined);
+    assert.deepEqual(read(player), before);
+  }
+  await press(await interact(input, spent), '防禦', spent);
+  assert.equal(read(spent).profile.expedition.curse, undefined);
+  assert.equal(read(spent).profile.expedition.enemyHealth, 14);
+
+  const first = await interact();
+  assert.match(first.content, /夜視.*詛咒 2 回合.*下一回合起.*傷害 \+2/);
+  const nightVision = click(first, '夜視 · 傷害 +2、減傷 1');
+  const cursed = await interact(nightVision);
+  assert.ok(receipt(cursed));
+  assert.equal(read().profile.expedition.enemyHealth, 10);
+  assert.deepEqual(read().profile.expedition.curse, { turns: 2, attackBonus: 2 });
+  game.close();
+  now++;
+  game = resume();
+  const pending = read();
+  assert.notEqual(pending.day, pending.profile.expedition.day);
+  assert.equal(receipt(await interact(nightVision)), receipt(cursed));
+  assert.deepEqual(read(), pending);
+
+  const defended = await press(await interact(), '防禦');
+  assert.match(defended.content, /受到詛咒，剩 1 回合.*傷害 \+2/);
+  assert.equal(read().profile.expedition.enemyHealth, 10);
+  const attack = click(defended, '攻擊');
+  const struck = await interact(attack);
+  assert.match(struck.content, /造成 7 點傷害.*詛咒增加 2 點傷害/);
+  const expired = read();
+  assert.equal(expired.profile.expedition.enemyHealth, 3);
+  assert.equal(expired.profile.expedition.curse, undefined);
+  assert.ok(receipt(struck));
+  assert.equal(receipt(await interact(attack)), receipt(struck));
+  assert.deepEqual(read(), expired);
+  await press(struck, '攻擊');
+  assert.equal(read().profile.expedition.enemyHealth, 1);
+
+  const bossCard = await interact(input, boss);
+  assert.match(bossCard.content, /夜視.*首領抵抗詛咒.*縮短為 1 回合.*傷害 \+2/);
+  const bossCursed = await press(bossCard, '夜視', boss);
+  assert.deepEqual(read(boss).profile.expedition.curse, { turns: 1, attackBonus: 2 });
+  const bossAttack = click(bossCursed, '攻擊');
+  const victory = await interact(bossAttack, boss);
+  assert.match(victory.content, /擊倒雙兔工坊統領/);
+  assert.ok(receipt(victory));
+  const settled = read(boss);
+  assert.equal(settled.profile.expedition.curse, undefined);
+  assert.equal(settled.profile.expedition.health, 12);
+  assert.equal(receipt(await interact(bossAttack, boss)), receipt(victory));
+  assert.deepEqual(read(boss), settled);
+});
+
 test('a chest companion previews poison, resumes legacy combat and records poison turns only once', async t => {
   const directory = mkdtempSync(join(tmpdir(), 'duskbell-companion-poison-'));
   const file = join(directory, 'test.sqlite');

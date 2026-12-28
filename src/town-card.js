@@ -221,8 +221,10 @@ function expeditionScene(profile, day, page, tariff) {
       }
       const lingering = activeCompanionDamageEffect(expedition);
       if (lingering) {
-        const { name, turns, damage } = lingering;
-        lines.push(`**${name}**　${enemy.name}還會${name} ${turns} 回合，每回合在敵方行動前受到 ${damage} 點傷害。`);
+        const { name, status: { turns, damage, attackBonus } } = lingering;
+        const effect = attackBonus ? `受到詛咒，剩 ${turns} 回合。你的攻擊命中時傷害 +${attackBonus}。` :
+          `還會${name} ${turns} 回合，每回合在敵方行動前受到 ${damage} 點傷害。`;
+        lines.push(`**${name}**　${enemy.name}${effect}`);
       }
       if (expedition.assist) lines.push(`這趟已用過「${expedition.assist}」。`);
       return { lines, expedition, actions, supplies, assists };
