@@ -13,8 +13,8 @@ import { confirmGuildBribe, withdrawGuildRequest } from './guild-ledger.js';
 import { amendPropRoomRegister, confirmPropRoomEntry } from './prop-room.js';
 import { confirmLanternLie, correctLanternReport } from './lantern-report.js';
 import {
-  confirmTicketCompensation, confirmTicketSentence, ticketCompensationPage, ticketHushPage, ticketLedgerPage, ticketOfficeRevisitPage,
-  ticketSentencePage, ticketTransferPage
+  confirmTicketBuyback, confirmTicketCompensation, confirmTicketSentence, ticketBuybackPage, ticketCompensationPage,
+  ticketHushPage, ticketLedgerPage, ticketOfficeRevisitPage, ticketSentencePage, ticketTransferPage
 } from './ticket-order.js';
 import { chapters } from './achievements.js';
 import { districts } from './street-stories.js';
@@ -79,6 +79,7 @@ pages.add(ticketLedgerPage);
 pages.add(ticketOfficeRevisitPage);
 pages.add(ticketHushPage);
 pages.add(ticketTransferPage);
+pages.add(ticketBuybackPage);
 pages.add('trail');
 pages.add('shelf');
 pages.add('mirror');
@@ -285,6 +286,7 @@ export async function respond(interaction, appId, { guildId, channelId }, game) 
     page = action.startsWith('ticket-order-inquiry-') || action === 'ticket-order-remedy' ? 'ticket-order-inquiry' : 'ticket-order';
     if (action === confirmTicketSentence && !result.receipt) page = ticketSentencePage;
     if (action === confirmTicketCompensation && !result.receipt) page = ticketCompensationPage;
+    if (action === confirmTicketBuyback && !result.receipt) page = ticketBuybackPage;
     if (action.startsWith(`${ticketLedgerPage}-`)) page = ticketLedgerPage;
     if (action.startsWith(`${ticketHushPage}-`) && !result.receipt) page = ticketHushPage;
     if (action.startsWith(`${ticketTransferPage}-`)) page = ticketTransferPage;

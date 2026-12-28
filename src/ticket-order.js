@@ -16,6 +16,8 @@ export const ticketSentencePage = `${inquiryPrefix}sentence`;
 export const confirmTicketSentence = `${ticketSentencePage}-confirm`;
 export const ticketCompensationPage = `${inquiryPrefix}compensation`;
 export const confirmTicketCompensation = `${ticketCompensationPage}-confirm`;
+export const ticketBuybackPage = `${inquiryPrefix}buyback`;
+export const confirmTicketBuyback = `${ticketBuybackPage}-confirm`;
 export const ticketLedgerPage = `${inquiryPrefix}ledger`;
 export const ticketHushPage = `${inquiryPrefix}hush`;
 const payHushFee = `${ticketHushPage}-pay`;
@@ -32,6 +34,8 @@ const ledgerActions = {
   submit: `${ticketLedgerPage}-submit`
 };
 const compensationCost = 12;
+const buybackCost = 10;
+const travelerCustody = '旅人代管';
 const hushFee = 8;
 const caughtChance = 1 / 3;
 const witnessOutcomes = ['silent', 'demanded', 'lied', 'reported'];
@@ -107,6 +111,15 @@ function ticketLedgerReview(order) {
   if (order.seized && sameIncident(order.ledgerReview, order.seized)) return order.ledgerReview;
 }
 
+function ticketItemCustody(order) {
+  const incident = order?.seized;
+  if (!incident) return {};
+  return {
+    boughtBack: sameIncident(order.buyback, incident) ? order.buyback : undefined,
+    returned: sameIncident(order.remedy, incident) ? order.remedy : undefined
+  };
+}
+
 function ticketWitnessReaction(order) {
   if (order.seized && sameIncident(order.witnessReaction, order.seized)) return order.witnessReaction;
 }
@@ -163,7 +176,7 @@ export function ticketSocialFacts(profile) {
   const incident = order?.seized;
   const verdict = inquiryVerdict(order?.inquiry, incident);
   if (!verdict) return {};
-  const returned = sameIncident(order.remedy, incident) ? order.remedy : undefined;
+  const { returned } = ticketItemCustody(order);
   return { verdict, returned, ledgerReview: ticketLedgerReview(order) };
 }
 
@@ -302,11 +315,24 @@ export function advanceTicketOrder(profile, action, day, tariff, confirmationDay
     const sentence = { event: incident.event, transferDay: incident.day, day, endsOn: sentenceEnd(day) };
     return change({ ...profile, ...update({ sentence }) }, '向守衛確認主動服刑');
   }
-  if (action === 'ticket-order-remedy') {
-    if (!verdict) return { notice: '守衛裁決後才可領回並交還原票。' };
-    if (sameIncident(order.remedy, incident)) return { notice: '原票已交還劇院票房。' };
-    const remedy = { event: incident.event, transferDay: incident.day, day, from: incident.by, to: ticketOffice };
-    return change({ ...profile, ...update({ remedy }) }, '把查扣的原票交還劇院票房');
+  if (action === 'ticket-order-remedy' || action === confirmTicketBuyback) {
+    if (!verdict) {
+      return { notice: action === confirmTicketBuyback ? '守衛裁決後才可買回原票。' : '守衛裁決後才可領回並交還原票。' };
+    }
+    const { boughtBack, returned } = ticketItemCustody(order);
+    if (returned) return { notice: '原票已交還劇院票房。' };
+    const stamp = { event: incident.event, transferDay: incident.day, day };
+    if (action === confirmTicketBuyback) {
+      if (boughtBack) return { notice: '已買回原票，目前由你代管。' };
+      const balance = profile.balance ?? 0;
+      if (balance < buybackCost) return { notice: `現金不足，買回樣票需一次付清 ${buybackCost} 銀。` };
+      const buyback = { ...stamp, from: incident.by, to: travelerCustody, paid: buybackCost };
+      return change({ ...profile, ...update({ buyback }), balance: balance - buybackCost },
+        '買回首演樣票並登記代管', -buybackCost);
+    }
+    const remedy = { ...stamp, from: boughtBack?.to ?? incident.by, to: ticketOffice };
+    return change({ ...profile, ...update({ remedy }) },
+      boughtBack ? '把代管的原票交還劇院票房' : '把查扣的原票交還劇院票房');
   }
   if (action.startsWith(inquiryPrefix)) {
     return advanceInquiry(profile, action.slice(inquiryPrefix.length), day, tariff, confirmationDay, {
@@ -359,9 +385,10 @@ function ticketOfficeRevisitScene(order) {
   lines.push(upheld
     ? '「守衛確認樣票被送往未登記的收件人。以後有委託，先照交接簿上的名字送件。」'
     : '「守衛說證據不足。我會依裁決留檔，這裡只處理樣票的下落。」');
-  lines.push(sameIncident(order.remedy, incident)
-    ? '「原票已經交回，我會把它收進首演檔案。」'
-    : `「原票還在${incident.by}手上，領回後可以直接交還票房。」`);
+  const { boughtBack, returned } = ticketItemCustody(order);
+  if (returned) lines.push('「原票已經交回，我會把它收進首演檔案。」');
+  else if (boughtBack) lines.push('「我收到原票由你代管的登記了。等你把原票帶回來，我再把它收進首演檔案。」');
+  else lines.push(`「原票還在${incident.by}手上，領回後可以直接交還票房。」`);
 
   if (sameIncident(order.compensation, incident)) {
     lines.push(`「你付的 ${order.compensation.paid} 銀已記入帳簿，會用於更換封套與補登交接紀錄。」`);
@@ -435,9 +462,33 @@ function ticketTransferScene({ warrant, arrest, transfer }, verdict) {
   return { lines, actions };
 }
 
+function ticketBuybackScene(profile, order, verdict, { boughtBack, returned }) {
+  const lines = ['### 首演樣票案 · 買回樣票'];
+  const actions = [];
+  if (returned) lines.push('原票已交還劇院票房。');
+  else if (boughtBack) lines.push(`已用 ${boughtBack.paid} 銀買回原票，目前由你代管，可回盤查頁免費交還。`);
+  else if (!verdict) lines.push('守衛裁決後才可買回原票。');
+  else {
+    const balance = profile.balance ?? 0;
+    lines.push(
+      `**金額**　向${order.seized.by}一次付清 ${buybackCost} 銀。目前現金 ${balance} 銀。`,
+      `**樣票去向**　原票目前由${order.seized.by}保管。買回後由你代管，保管紀錄會寫入案卷。`,
+      '**後續影響**　買回沒有報酬，也不回補聲望。交還劇院後才會依原規則處理聲望，原裁決和賠償照原案辦理。',
+      '可回盤查頁，直接走免費交還路線。'
+    );
+    if (balance >= buybackCost) actions.push([confirmTicketBuyback, `確認買回樣票 · −${buybackCost} 銀`]);
+    else lines.push(`現金還差 ${buybackCost - balance} 銀，可回盤查頁免費交還。`);
+  }
+  return { lines, actions };
+}
+
 export function ticketOrderScene(profile, day, tariff, page) {
   const order = profile.ticketOrder;
   if (page === ticketOfficeRevisitPage) return ticketOfficeRevisitScene(order);
+  const incident = order?.seized;
+  const verdict = inquiryVerdict(order?.inquiry, incident);
+  const itemCustody = ticketItemCustody(order);
+  if (page === ticketBuybackPage) return ticketBuybackScene(profile, order, verdict, itemCustody);
   const hushOffer = order && ticketHushOffer(order);
   if (page === ticketHushPage) return ticketHushScene(profile, hushOffer);
   const lines = ['### 首演樣票委託'];
@@ -459,8 +510,7 @@ export function ticketOrderScene(profile, day, tariff, page) {
     return { lines, actions };
   }
 
-  const incident = order.seized;
-  const verdict = inquiryVerdict(order.inquiry, incident);
+  const { boughtBack, returned } = itemCustody;
   const custody = ticketCustody(order);
   if (page === ticketTransferPage) return ticketTransferScene(custody, verdict);
   const sentence = ticketSentence(order);
@@ -516,11 +566,13 @@ export function ticketOrderScene(profile, day, tariff, page) {
     if (hushOffer && !hushOffer.decision && !hushOffer.closed) {
       scene.actions.push([ticketHushPage, '查看封口費提議']);
     }
-    if (scene.verdict && sameIncident(order.remedy, incident)) {
-      scene.lines.push(`**補救完成 · ${order.remedy.day}**　原票已交還${order.remedy.to}。`);
+    if (boughtBack) scene.lines.push(`**買回樣票 · ${boughtBack.day}**　支付 ${boughtBack.paid} 銀，原票由${boughtBack.from}交給你代管。`);
+    if (scene.verdict && returned) {
+      scene.lines.push(`**補救完成 · ${returned.day}**　原票已交還${returned.to}。`);
     } else if (scene.verdict) {
-      scene.lines.push('原票可免費交還劇院票房。這趟密令已無報酬。');
+      scene.lines.push(boughtBack ? '原票目前由你代管，可免費交還劇院票房。' : '原票可免費交還劇院票房。這趟密令已無報酬。');
       scene.actions.push(['ticket-order-remedy', '交還劇院樣票']);
+      if (!boughtBack) scene.actions.push([ticketBuybackPage, '查看買回樣票']);
     }
     if (sentence) {
       const status = day < sentence.endsOn ? '服刑中' : '服刑期滿';
@@ -547,8 +599,9 @@ export function ticketOrderScene(profile, day, tariff, page) {
   if (order.delivered) {
     lines.push(`**交付完成 · ${order.delivered.day}**　已領 ${order.delivered.reward} 銀。`);
   } else if (incident) {
-    lines.push(sameIncident(order.remedy, incident) ? `原票已交還${order.remedy.to}。` :
-      `原票已由${incident.by}查扣，這趟沒有報酬。`);
+    if (returned) lines.push(`原票已交還${returned.to}。`);
+    else if (boughtBack) lines.push('原票已買回，目前由你代管。');
+    else lines.push(`原票已由${incident.by}查扣，這趟沒有報酬。`);
     actions.push(['ticket-order-inquiry', '查看樣票盤查']);
   } else {
     lines.push(`成功交付可領接案時約定的 ${order.reward} 銀。`);

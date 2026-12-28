@@ -3797,6 +3797,140 @@ test('a voluntary ticket sentence starts once after a conviction and only pauses
   assert.deepEqual(game.receipts(serving).filter(entry => entry.label.includes('裁決成立')).map(entry => entry.silver), [-18]);
 });
 
+test('ticket buyback changes custody once and keeps the free return available after either verdict', async t => {
+  const directory = mkdtempSync(join(tmpdir(), 'duskbell-ticket-buyback-'));
+  const file = join(directory, 'test.sqlite');
+  const dayLength = 86_400_000;
+  let now = Date.parse('2026-12-27T04:59:59.999+08:00');
+  const reopen = () => openGame(file, () => now, () => 0.1);
+  let game = reopen();
+  t.after(() => {
+    game.close();
+    rmSync(directory, { recursive: true });
+  });
+
+  const pays = '42';
+  const lowCash = '43';
+  const returned = '44';
+  const players = [pays, lowCash, returned];
+  const viewBuyback = '查看買回樣票';
+  const confirmBuyback = '確認買回樣票 · −10 銀';
+  const buybackAction = 'ticket-order-inquiry-buyback-confirm';
+  const returnLabel = '交還劇院樣票';
+  const read = (player = pays) => game.read(player);
+  const act = (action, player = pays) => game.apply(player, read(player).version, action, read(player).day);
+  const interact = (event = input, player = pays) => respond({ ...event, user: { id: player } }, app, scope, game);
+  const control = (card, label) => card.components.flatMap(row => row.components).find(item => item.label === label);
+  const click = (card, label) => {
+    const item = control(card, label);
+    assert.ok(item, label);
+    return { ...button, customId: item.custom_id };
+  };
+  const press = (card, label, player = pays) => interact(click(card, label), player);
+  const order = async (player = pays) => press(await press(await interact(input, player), '愚者之夜', player),
+    '查看首演樣票委託', player);
+  const inquiry = async (player = pays) => press(await order(player), '查看樣票盤查', player);
+  const receipt = card => card.content.match(/收據 #\d+/)?.[0];
+
+  for (const player of players) {
+    completeTutorial(game, player);
+    for (const action of ['honey-boat', 'honey-slip']) assert.ok(act(action, player).receipt);
+  }
+  now += dayLength;
+  for (const player of players) assert.ok(act('honey-report', player).receipt);
+  now += dayLength;
+  for (const player of players) {
+    for (const action of ['ticket-order-accept-secret', 'ticket-order-pickup', 'ticket-order-deliver',
+      'ticket-order-inquiry-rumor', 'ticket-order-inquiry-testimony', 'ticket-order-inquiry-evidence',
+      'ticket-order-inquiry-check', 'ticket-order-inquiry-defense']) assert.ok(act(action, player).receipt);
+    fileTicketTransfer(game, player);
+  }
+  assert.equal(control(await inquiry(), viewBuyback), undefined);
+  assert.match(act(buybackAction).notice, /裁決後才可買回/);
+  for (const player of [pays, returned]) assert.ok(act('ticket-order-inquiry-verdict', player).receipt);
+  assert.ok(act('ticket-order-remedy', returned).receipt);
+  const oldVerdict = read().profile;
+  const oldReturn = read(returned).profile.ticketOrder;
+  assert.equal(oldVerdict.ticketOrder.buyback, undefined);
+  assert.equal(oldReturn.buyback, undefined);
+  const insufficient = read(lowCash).profile;
+  insufficient.ticketOrder.inquiry.evidence.source = '另一案的交接簿';
+  game.close();
+  const db = new DatabaseSync(file);
+  const save = db.prepare('UPDATE saves SET profile = ? WHERE player = ?');
+  save.run(JSON.stringify({ ...oldVerdict, balance: 10 }), pays);
+  save.run(JSON.stringify({ ...insufficient, balance: 9 }), lowCash);
+  db.close();
+  now++;
+  game = reopen();
+  assert.deepEqual(read().profile.ticketOrder, oldVerdict.ticketOrder);
+  assert.deepEqual(read(returned).profile.ticketOrder, oldReturn);
+  assert.equal(control(await inquiry(returned), viewBuyback), undefined);
+  assert.match(act(buybackAction, returned).notice, /已交還劇院票房/);
+
+  assert.ok(act('ticket-order-inquiry-verdict', lowCash).receipt);
+  assert.equal(read(lowCash).profile.ticketOrder.inquiry.verdict.outcome, 'insufficient');
+  const poor = read(lowCash);
+  const lowOffer = await press(await inquiry(lowCash), viewBuyback, lowCash);
+  assert.match(lowOffer.content, /現金還差 1 銀/);
+  assert.equal(control(lowOffer, confirmBuyback), undefined);
+  assert.match(act(buybackAction, lowCash).notice, /現金不足.*10 銀/);
+  assert.deepEqual(read(lowCash), poor);
+  const freeReturn = await press(lowOffer, '回到樣票盤查', lowCash);
+  assert.ok(receipt(await press(freeReturn, returnLabel, lowCash)));
+  assert.equal(read(lowCash).profile.balance, 9);
+  assert.equal(read(lowCash).profile.ticketOrder.buyback, undefined);
+  assert.equal(read(lowCash).profile.ticketOrder.remedy.from, '酒館外值勤守衛');
+
+  const beforePay = read();
+  const offer = await press(await inquiry(), viewBuyback);
+  assert.match(offer.content, /酒館外值勤守衛一次付清 10 銀.*目前現金 10 銀/);
+  assert.match(offer.content, /樣票去向.*守衛保管.*買回後由你代管/);
+  assert.match(offer.content, /後續影響.*交還劇院後才會依原規則處理聲望/);
+  assert.ok(control(await press(offer, '回到樣票盤查'), returnLabel));
+  assert.deepEqual(read(), beforePay);
+  const payment = click(offer, confirmBuyback);
+  assert.equal(await interact(payment, lowCash), undefined);
+  const paid = await interact(payment);
+  const paymentReceipt = receipt(paid);
+  assert.ok(paymentReceipt);
+  assert.match(paid.content, /買回樣票.*支付 10 銀/);
+  assert.equal(control(paid, viewBuyback), undefined);
+  assert.deepEqual(read().profile, { ...beforePay.profile, balance: 0, ticketOrder: {
+    ...beforePay.profile.ticketOrder, buyback: {
+      event: oldVerdict.ticketOrder.seized.event, transferDay: oldVerdict.ticketOrder.seized.day, day: beforePay.day,
+      from: '酒館外值勤守衛', to: '旅人代管', paid: 10
+    }
+  } });
+  assert.match(act(buybackAction).notice, /已買回原票/);
+  assert.match((await order()).content, /原票已買回，目前由你代管/);
+  assert.match((await press(paid, '回訪劇院票房')).content, /原票由你代管/);
+
+  game.close();
+  now += dayLength;
+  game = reopen();
+  const afterPay = read();
+  assert.equal(receipt(await interact(payment)), paymentReceipt);
+  assert.deepEqual(read(), afterPay);
+  const returnEvent = click(await inquiry(), returnLabel);
+  const returnReceipt = receipt(await interact(returnEvent));
+  assert.ok(returnReceipt);
+  assert.equal(read().profile.ticketOrder.remedy.from, '旅人代管');
+  assert.equal(read().profile.ticketOrder.remedy.to, '劇院票房');
+  assert.equal(read().profile.standing.theater, 0);
+  assert.equal(read().profile.balance, 0);
+  assert.match(act(buybackAction).notice, /已交還劇院票房/);
+
+  game.close();
+  now += dayLength;
+  game = reopen();
+  const settled = read();
+  assert.equal(receipt(await interact(payment)), paymentReceipt);
+  assert.equal(receipt(await interact(returnEvent)), returnReceipt);
+  assert.deepEqual(read(), settled);
+  assert.deepEqual(game.receipts(pays).filter(entry => entry.label.includes('買回首演樣票')).map(entry => entry.silver), [-10]);
+});
+
 test('ticket compensation is optional after conviction and charges the full price once on old saves', async t => {
   const directory = mkdtempSync(join(tmpdir(), 'duskbell-ticket-compensation-'));
   const file = join(directory, 'test.sqlite');
