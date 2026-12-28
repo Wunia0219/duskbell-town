@@ -63,7 +63,8 @@ test('all 24 assists respect thresholds, prevent repeat use and apply stated dam
       if (count < 3) assert.equal(advanceRedHeart(profile, `heart-assist-${count}`), null);
       for (const [i, move] of moves.entries()) {
         const result = advanceRedHeart(profile, `heart-assist-${i}`).profile;
-        const damage = move.control === 'fear' ? 1 : move.control ? 0 : Math.max(0, 8 - move.guard);
+        const protection = move.guard + (move.shield?.capacity ?? 0);
+        const damage = move.control === 'fear' ? 1 : move.control ? 0 : Math.max(0, 8 - protection);
         assert.equal(result.expedition.health, Math.max(0, 6 + move.heal - damage));
         assert.equal(result.expedition.enemyHealth, 14 - 2 - move.bonus);
         assert.equal(result.expedition.assist, move.name);
@@ -72,11 +73,47 @@ test('all 24 assists respect thresholds, prevent repeat use and apply stated dam
         assert.equal(result.expedition.burn, undefined);
         assert.equal(result.expedition.bleed, undefined);
         assert.equal(result.expedition.curse, undefined);
+        assert.equal(result.expedition.shield, undefined);
         assert.equal(result.expedition.paralysisOpening, move.control === 'paralyze' ? true : undefined);
         assert.equal(advanceRedHeart(result, 'heart-assist-0'), null);
       }
     }
   }
+});
+
+test('soft shield absorbs damage after defense and carries its remaining turn across a wave change', () => {
+  const profile = { stage: 'complete', companion: 'slime', friends: { slime: { bond: 300 } },
+    expedition: { phase: 'fight', health: 12, enemyHealth: 14, round: 0 } };
+  const protectedTraveler = advanceRedHeart(profile, 'heart-assist-1').profile;
+  assert.deepEqual(protectedTraveler.expedition.shield, { capacity: 7, turns: 1 });
+  const defended = advanceRedHeart(protectedTraveler, 'heart-defend').profile.expedition;
+  assert.match(defended.detail, /護盾吸收了 2 點傷害。護盾已到期/);
+  assert.equal(defended.health, 12);
+  assert.equal(defended.shield, undefined);
+
+  const battle = drawCourtBattle('heart', () => 0.5);
+  const woundedFoe = { ...profile, expedition: { ...profile.expedition, battle, enemyHealth: 2 } };
+  const nextWave = advanceRedHeart(woundedFoe, 'heart-assist-1').profile;
+  assert.equal(nextWave.expedition.battle.wave, 1);
+  assert.deepEqual(nextWave.expedition.shield, { capacity: 7, turns: 1 });
+  assert.equal(advanceRedHeart(nextWave, 'heart-assist-1'), null);
+  assert.equal(advanceRedHeart(nextWave, 'heart-retreat').profile.expedition.shield, undefined);
+  const expired = advanceRedHeart(nextWave, 'heart-defend').profile.expedition;
+  assert.equal(expired.shield, undefined);
+  assert.match(expired.detail, /護盾已到期/);
+});
+
+test('soft shield absorbs a boss strike during activation and leaves reflected damage separate', () => {
+  const battle = drawCourtBattle('diamond', () => 0.9);
+  const enemyHealth = battle.waves.at(-1).health;
+  const profile = { stage: 'complete', companion: 'slime', friends: { slime: { bond: 300 } },
+    expedition: { phase: 'fight', court: 'diamond', battle: { ...battle, wave: battle.waves.length - 1 },
+      supported: true, health: 12, enemyHealth, round: 1 } };
+  const shielded = advanceRedHeart(profile, 'heart-assist-1').profile.expedition;
+  assert.equal(shielded.enemyHealth, enemyHealth);
+  assert.equal(shielded.health, 10);
+  assert.deepEqual(shielded.shield, { capacity: 1, turns: 1 });
+  assert.match(shielded.detail, /鏡面把 2 點傷害折回.*護盾吸收了 6 點傷害/);
 });
 
 test('all four boss final waves apply companion effect resistance with every battle modifier', () => {

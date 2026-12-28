@@ -16,8 +16,12 @@ function skill(name, bonus, guard = 0, heal = 0, control) {
   return { name, bonus, guard, heal, ...(control && { control }), label: `${name} · ${effects.filter(Boolean).join('、')}` };
 }
 
+function shieldSkill(name, capacity, turns) {
+  return { ...skill(name, 0), shield: { capacity, turns }, label: `${name} · 護盾 ${capacity}` };
+}
+
 const moves = {
-  slime: [skill('黏液減速', 1, 2, 0, 'slow'), skill('軟體護盾', 0, 7), skill('細胞再生', 0, 3, 6)],
+  slime: [skill('黏液減速', 1, 2, 0, 'slow'), shieldSkill('軟體護盾', 7, 2), skill('細胞再生', 0, 3, 6)],
   dragon: [{ ...skill('火花', 3), damageEffect: 'burn' }, skill('肉肉護盾', 1, 6), skill('我的飯票不能死', 0, 8, 3)],
   chest: [{ ...skill('咬擊', 3), damageEffect: 'poison' }, skill('誘餌', 0, 7), skill('吞噬增益', 3, 5)],
   frog: [skill('鼓舞', 1, 0, 3), skill('王室威壓', 2, 4, 0, 'fear'), skill('朕命令你跪下', 2, 8)],

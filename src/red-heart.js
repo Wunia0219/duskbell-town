@@ -160,6 +160,7 @@ export function combatTurn(expedition) {
 function finish(profile, detail, status, day) {
   const expedition = { ...profile.expedition, phase: 'ended', result: status, detail };
   delete expedition.control;
+  delete expedition.shield;
   for (const kind of Object.keys(companionDamageRules)) delete expedition[kind];
   delete expedition.strikeDelayed;
   delete expedition.paralysisOpening;
@@ -348,10 +349,18 @@ function fight(profile, expedition, action, day) {
     detail += `${enemy.name}的${turn.strikeName}因恐懼降低威力（傷害 −${spentControl.reduction}，最低 0）。`;
   }
   const incoming = defending ? enemyTurn.guarded : enemyTurn.damage;
-  const damage = enemyHealth === 0 ? 0 : Math.max(0, incoming - (assist?.guard ?? 0));
+  const unshieldedDamage = enemyHealth === 0 ? 0 : Math.max(0, incoming - (assist?.guard ?? 0));
+  const shield = assist?.shield ?? expedition.shield;
+  const absorbed = Math.min(shield?.capacity ?? 0, unshieldedDamage);
+  const damage = unshieldedDamage - absorbed;
+  const remainingShield = shield && { capacity: shield.capacity - absorbed, turns: shield.turns - 1 };
+  if (assist?.shield) detail += '護盾展開。';
+  if (absorbed) detail += `護盾吸收了 ${absorbed} 點傷害。`;
+  if (remainingShield?.capacity === 0) detail += '護盾已耗盡。';
+  else if (remainingShield?.turns === 0) detail += '護盾已到期。';
   health = Math.max(0, health - damage - reflected);
   if (damage) detail += `${enemy.name}的${turn.strikeName}造成 ${damage} 點傷害。`;
-  else if (enemyHealth && enemyTurn.damage && defending) detail += `你擋下了${enemy.name}的${turn.strikeName}。`;
+  else if (enemyHealth && enemyTurn.damage && defending && !absorbed) detail += `你擋下了${enemy.name}的${turn.strikeName}。`;
   else if (enemyHealth && turn.tethered) detail += `纜繩拉緊，你穩住腳步，避開了${turn.strikeName}。`;
   const next = { ...profile, bread, ...(life !== profile.life && { life }), expedition: { ...expedition,
     ...(assist && { assist: assist.name }),
@@ -361,6 +370,8 @@ function fight(profile, expedition, action, day) {
     health, enemyHealth, round: expedition.round + 1, detail } };
   if (control && !spentControl && enemyHealth) next.expedition.control = control;
   else delete next.expedition.control;
+  if (remainingShield?.turns > 0 && remainingShield.capacity > 0) next.expedition.shield = remainingShield;
+  else delete next.expedition.shield;
   if (lingering) {
     const { kind, status } = lingering;
     if (enemyHealth && status.turns > 0) next.expedition[kind] = status;

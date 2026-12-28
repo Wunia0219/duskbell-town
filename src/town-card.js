@@ -177,6 +177,10 @@ function expeditionScene(profile, day, page, tariff) {
       lines.push(`**第 ${expedition.round + 1} 回合**`,
         `♥ 生命 ${expedition.health}/${full}`, `⚔ ${enemy.name} ${expedition.enemyHealth}/${enemy.health}`,
         `> **守衛意圖**　${intent}`);
+      if (expedition.shield) {
+        const { capacity, turns } = expedition.shield;
+        lines.push(`**護盾**　還能吸收 ${capacity} 點敵方招式傷害，剩 ${turns} 回合。`);
+      }
       if (formation) {
         const stance = formationBroken ? '盾陣已破，這一波攻擊傷害 +1。' :
           shielded ? '盾陣完整，攻擊傷害 −1。' : '盾陣暫時露出空隙。';
@@ -206,14 +210,25 @@ function expeditionScene(profile, day, page, tariff) {
         supplies.push(['heart-salve', `抹藥膏 · 最多回復 ${salveHealing}（剩 ${profile.life.stock.salve}）`]);
       }
       const assists = expedition.assist ? [] : availableSkills(profile);
-      if (assists.length) lines.push('-# 這趟戰鬥可請夥伴援護一次，與你一起攻擊。減傷只在當回合生效。');
-      const specialAssists = assists.filter(move => move.control || move.damageEffect);
-      for (const move of specialAssists) {
-        const effect = move.damageEffect ? companionDamageEffect(move.damageEffect, turn.boss) :
-          companionControlEffect(move.control, turn.boss);
-        lines.push(`**${move.name}**　${effect.preview}`);
+      if (assists.length) lines.push('-# 這趟戰鬥可請夥伴援護一次，與你一起攻擊。一般援護減傷只在當回合生效。');
+      for (const move of assists) {
+        if (move.shield) {
+          const { capacity, turns } = move.shield;
+          lines.push(`**${move.name}**　總共可吸收 ${capacity} 點敵方招式傷害，從施放回合起持續 ${turns} 回合，吸收用完就消失。`);
+        } else if (move.control || move.damageEffect) {
+          const effect = move.damageEffect ? companionDamageEffect(move.damageEffect, turn.boss) :
+            companionControlEffect(move.control, turn.boss);
+          lines.push(`**${move.name}**　${effect.preview}`);
+        }
       }
-      if (specialAssists.length && turn.reflectsAttack) lines.push('這回合合擊會被反射，無法對敵人附加效果。');
+      if (turn.reflectsAttack) {
+        if (assists.some(move => move.control || move.damageEffect)) {
+          lines.push('這回合合擊會被反射，無法對敵人附加效果。');
+        }
+        if (expedition.shield || assists.some(move => move.shield)) {
+          lines.push('護盾可吸收敵方招式傷害，鏡面反傷仍會扣除生命。');
+        }
+      }
       if (turn.control) {
         const { name, reduction } = turn.control;
         const timing = reduction ? `下一次招式傷害減少 ${reduction} 點，結算後解除。` : '效果會在下一次出招時結算。';
