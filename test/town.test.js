@@ -1044,6 +1044,107 @@ test('companion control previews boss resistance and resumes one pending strike 
   assert.equal(read(blind).profile.expedition.control, undefined);
 });
 
+test('paralyzing spores unlock at 700, preview boss immunity and survive replay through the next opening', async t => {
+  const directory = mkdtempSync(join(tmpdir(), 'duskbell-paralyzing-spores-'));
+  const file = join(directory, 'test.sqlite');
+  let now = Date.parse('2026-12-27T04:59:59.999+08:00');
+  let game = openGame(file, () => now, () => 0.5);
+  t.after(() => {
+    game.close();
+    rmSync(directory, { recursive: true });
+  });
+
+  const ready = '42';
+  const locked = '43';
+  const boss = '44';
+  const used = '45';
+  const read = (player = ready) => game.read(player);
+  const act = (action, player = ready) => game.apply(player, read(player).version, action, read(player).day);
+  const interact = (event = input, player = ready) => respond({ ...event, user: { id: player } }, app, scope, game);
+  const control = (card, label) => card.components.flatMap(row => row.components).find(item => item.label?.startsWith(label));
+  const click = (card, label) => {
+    const item = control(card, label);
+    assert.ok(item, label);
+    return { ...button, customId: item.custom_id };
+  };
+  const press = (card, label, player = ready) => interact(click(card, label), player);
+  const receipt = card => card.content.match(/收據 #\d+/)?.[0];
+
+  const old = new Map();
+  for (const [player, bond] of [[ready, 700], [locked, 699], [boss, 700], [used, 700]]) {
+    completeTutorial(game, player);
+    for (const action of ['heart-enter', 'heart-fight']) assert.ok(act(action, player).receipt);
+    const { profile, day } = read(player);
+    profile.companion = 'mushroom';
+    profile.friends = { mushroom: { bond, joined: day } };
+    old.set(player, profile);
+  }
+  const battle = drawCourtBattle('heart', () => 0.9);
+  Object.assign(old.get(boss).expedition, { battle: { ...battle, wave: battle.waves.length - 1 },
+    enemyHealth: battle.waves.at(-1).health, round: 1 });
+  Object.assign(old.get(used).expedition, { round: 1, assist: '麻痺孢子' });
+  game.close();
+  const db = new DatabaseSync(file);
+  const save = db.prepare('UPDATE saves SET profile = ? WHERE player = ?');
+  for (const [player, profile] of old) save.run(JSON.stringify(profile), player);
+  db.close();
+  const resume = () => openGame(file, () => now, () => assert.fail('resuming combat must not draw again'));
+  now++;
+  game = resume();
+  assert.deepEqual(read().profile, old.get(ready));
+  assert.equal(control(await interact(input, locked), '麻痺孢子'), undefined);
+  const beforeLocked = read(locked);
+  assert.equal(act('heart-assist-2', locked).receipt, undefined);
+  assert.deepEqual(read(locked), beforeLocked);
+  assert.match((await interact(input, used)).content, /已用過「麻痺孢子」/);
+  assert.equal(read(used).profile.expedition.control, undefined);
+  assert.equal(act('heart-assist-2', used).receipt, undefined);
+
+  let bossCard = await interact(input, boss);
+  assert.match(bossCard.content, /麻痺孢子.*首領免疫麻痺/);
+  bossCard = await press(bossCard, '麻痺孢子', boss);
+  assert.match(bossCard.content, /首領免疫麻痺.*雙兔合擊造成 4 點傷害/);
+  assert.equal(read(boss).profile.expedition.health, 8);
+  assert.equal(read(boss).profile.expedition.control, undefined);
+  assert.equal(read(boss).profile.expedition.paralysisOpening, undefined);
+
+  let card = await interact();
+  assert.match(card.content, /麻痺孢子.*下一次招式中止.*攻擊傷害 \+1/);
+  const spores = click(card, '麻痺孢子');
+  card = await interact(spores);
+  const sporesReceipt = receipt(card);
+  assert.ok(sporesReceipt);
+  assert.match(card.content, /重擊會因麻痺中止/);
+  assert.equal(read().profile.expedition.control, 'paralyze');
+  game.close();
+  now += 86_400_000;
+  game = resume();
+  const pending = read();
+  assert.equal(receipt(await interact(spores)), sporesReceipt);
+  assert.deepEqual(read(), pending);
+
+  const canceledStrike = click(await interact(), '防禦');
+  card = await interact(canceledStrike);
+  const cancelReceipt = receipt(card);
+  assert.ok(cancelReceipt);
+  assert.match(card.content, /重擊因麻痺中止.*下一回合攻擊傷害 \+1/);
+  assert.match(card.content, /現在攻擊能造成 6 點傷害/);
+  assert.equal(read().profile.expedition.health, 12);
+  assert.equal(read().profile.expedition.control, undefined);
+  assert.equal(read().profile.expedition.paralysisOpening, true);
+  game.close();
+  now += 86_400_000;
+  game = resume();
+  const opening = read();
+  assert.equal(receipt(await interact(canceledStrike)), cancelReceipt);
+  assert.deepEqual(read(), opening);
+  card = await press(await interact(), '攻擊');
+  assert.match(card.content, /第 2\/2 波[\s\S]*造成 6 點傷害/);
+  assert.equal(read().profile.expedition.paralysisOpening, undefined);
+  assert.equal(read().profile.expedition.control, undefined);
+  assert.equal(control(card, '麻痺孢子'), undefined);
+});
+
 test('a private red-heart boss telegraphs both strikes, resumes after 05:00 and settles once', async t => {
   const directory = mkdtempSync(join(tmpdir(), 'red-heart-boss-'));
   const file = join(directory, 'test.sqlite');

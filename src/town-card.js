@@ -205,10 +205,12 @@ function expeditionScene(profile, day, page, tariff) {
       }
       const assists = expedition.assist ? [] : availableSkills(profile);
       if (assists.length) lines.push('-# 這趟戰鬥可請夥伴援護一次，與你一起攻擊。減傷只在當回合生效。');
-      for (const move of assists) {
+      const controllingAssists = assists.filter(move => move.control);
+      for (const move of controllingAssists) {
         const effect = companionControlEffect(move.control, turn.boss);
-        if (effect) lines.push(`**${move.name}**　${effect.preview}${turn.reflectsAttack ? '這回合合擊會被反射，無法附加控場。' : ''}`);
+        lines.push(`**${move.name}**　${effect.preview}`);
       }
+      if (controllingAssists.length && turn.reflectsAttack) lines.push('這回合合擊會被反射，無法附加控場。');
       if (turn.control) lines.push(`**控場**　${enemy.name}受到${turn.control.name}，效果會在下一次出招時結算。`);
       if (expedition.assist) lines.push(`這趟已用過「${expedition.assist}」。`);
       return { lines, expedition, actions, supplies, assists };

@@ -68,13 +68,14 @@ test('all 24 assists respect thresholds, prevent repeat use and apply stated dam
         assert.equal(result.expedition.enemyHealth, 14 - 2 - move.bonus);
         assert.equal(result.expedition.assist, move.name);
         assert.equal(result.expedition.control, undefined);
+        assert.equal(result.expedition.paralysisOpening, move.control === 'paralyze' ? true : undefined);
         assert.equal(advanceRedHeart(result, 'heart-assist-0'), null);
       }
     }
   }
 });
 
-test('all four boss final waves resist slow and halve the blinded strike after battle modifiers', () => {
+test('all four boss final waves resist slow and paralysis and halve the blinded strike after battle modifiers', () => {
   for (const court of ['heart', 'club', 'spade', 'diamond']) {
     const battle = drawCourtBattle(court, () => 0.9);
     for (const modifier of [{}, { supported: true }, { mirrorDuel: true }]) {
@@ -97,6 +98,13 @@ test('all four boss final waves resist slow and halve the blinded strike after b
       assert.equal(defended.health, 12 - turn.guarded);
       assert.equal(defended.control, undefined);
       assert.match(defended.detail, /首領抵抗致盲/);
+
+      const paralyzeProfile = { ...blindProfile, friends: { mushroom: { bond: 700 } } };
+      const resisted = advanceRedHeart(paralyzeProfile, 'heart-assist-2').profile.expedition;
+      assert.match(resisted.detail, /首領免疫麻痺/);
+      assert.equal(resisted.enemyHealth, expedition.enemyHealth - combatTurn(expedition).attack - 2);
+      assert.equal(resisted.control, undefined);
+      assert.equal(resisted.paralysisOpening, undefined);
     }
   }
 });
