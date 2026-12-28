@@ -22,6 +22,26 @@ const tidePhases = [
   { label: '滿潮', power: -1, hint: '水流拖慢出手，攻擊傷害 −1。' },
   { label: '退潮', power: 2, hint: '水退後露出破綻，攻擊傷害 +2。' }
 ];
+const companionControls = {
+  slow: {
+    normal: { mode: 'delay', name: '減速', preview: '命中後，敵人的下一次招式延後一回合。' },
+    boss: { mode: 'immune', name: '減速', preview: '首領免疫減速，招式照原時機出手。' }
+  },
+  blind: {
+    normal: { mode: 'miss', name: '致盲', preview: '命中後，敵人的下一次招式會落空。' },
+    boss: { mode: 'weaken', name: '致盲', preview: '首領抵抗致盲，下一次招式仍會命中，傷害減半並向上取整。' }
+  }
+};
+
+export function companionControlEffect(control, boss) {
+  return companionControls[control]?.[boss ? 'boss' : 'normal'];
+}
+
+function controlledDamage(damage, control) {
+  if (control?.mode === 'delay' || control?.mode === 'miss') return 0;
+  if (control?.mode === 'weaken') return Math.ceil(damage / 2);
+  return damage;
+}
 
 function combatEnemy(expedition) {
   const { battle, court = 'heart' } = expedition;
@@ -31,8 +51,8 @@ function combatEnemy(expedition) {
 
 export function combatTurn(expedition) {
   const enemy = combatEnemy(expedition);
-  // An interruption skips the pending strike without spending a player turn.
-  const move = expedition.round + (expedition.interrupted ? 1 : 0);
+  // Interruption skips a strike, while a delayed strike repeats its place in the enemy's cycle.
+  const move = expedition.round + Number(Boolean(expedition.interrupted)) - Number(Boolean(expedition.strikeDelayed));
   const round = move % 3;
   const cycle = Math.floor(move / 3);
   const strike = enemy.strikes ? enemy.strikes[cycle % enemy.strikes.length] :
@@ -55,23 +75,32 @@ export function combatTurn(expedition) {
   const exposed = mirrors && round === 1 && expedition.mirrorExposed && strike.whenExposed;
   const incoming = exposed || strike;
   const { battle } = expedition;
+  const finalWave = battle && battle.wave === battle.waves.length - 1;
+  const boss = Boolean(finalWave && isBossEncounter(expedition));
+  const control = companionControlEffect(expedition.control, boss);
   // Published boss damage already includes the ordinary final-wave multiplier.
   let damageFactor = 1;
-  if (battle && battle.wave === battle.waves.length - 1) {
+  if (finalWave) {
     if (expedition.mirrorDuel) damageFactor *= bossAttackMultiplier;
     if (expedition.supported) damageFactor /= bossAttackMultiplier;
   }
-  const strikeDamage = Math.floor(incoming.damage * damageFactor);
-  const strikeGuarded = Math.floor(incoming.guarded * damageFactor);
-  const damage = round === 1 && !tethered ? strikeDamage : 0;
-  const guarded = round === 1 && !tethered ? strikeGuarded : 0;
-  const impact = `${strike.name}將造成 ${strikeDamage} 點傷害，防禦可降至 ${strikeGuarded} 點。`;
+  const strikeDamage = controlledDamage(Math.floor(incoming.damage * damageFactor), control);
+  const strikeGuarded = controlledDamage(Math.floor(incoming.guarded * damageFactor), control);
+  const strikeDue = round === 1 && !tethered;
+  const damage = strikeDue ? strikeDamage : 0;
+  const guarded = strikeDue ? strikeGuarded : 0;
+  let impact = `${strike.name}將造成 ${strikeDamage} 點傷害，防禦可降至 ${strikeGuarded} 點。`;
+  if (control?.mode === 'delay') impact = `${strike.name}會因減速延後一回合。`;
+  if (control?.mode === 'miss') impact = `${strike.name}會因致盲落空。`;
   const reflectionWarning = strike.reflects ? '出手或合擊的傷害會被鏡面折回自己身上。' : '';
   let warning = strike.warning ? `${strike.warning}下回合的${impact}${reflectionWarning}` : `${enemy.name}正在蓄力，下回合會使出重擊。`;
+  if (control) warning = `${strike.warning ?? `${enemy.name}正在蓄力。`}${impact}${reflectionWarning}`;
   if (canInterrupt) warning += '每波可打斷一次，讓齒輪在下一回合露出。';
   if (exposesSeal) {
     const { damage, guarded } = strike.whenExposed;
-    warning += `命中真身可讓封印降至 ${Math.floor(damage * damageFactor)} 點傷害，防禦後剩 ${Math.floor(guarded * damageFactor)} 點。`;
+    const sealDamage = controlledDamage(Math.floor(damage * damageFactor), control);
+    const sealGuarded = controlledDamage(Math.floor(guarded * damageFactor), control);
+    warning += `命中真身可讓封印降至 ${sealDamage} 點傷害，防禦後剩 ${sealGuarded} 點。`;
   }
   const intent = [
     warning,
@@ -79,11 +108,13 @@ export function combatTurn(expedition) {
     `對方露出破綻，現在攻擊能造成 ${attack} 點傷害。`
   ][round];
   return { enemy, attack, damage, guarded, intent, canInterrupt, canBreakFormation, formation, formationBroken,
-    shielded, tide, canTether, tethered, mirrorSide, exposesSeal, reflectsAttack, strikeName: strike.name };
+    shielded, tide, canTether, tethered, mirrorSide, exposesSeal, reflectsAttack, strikeName: strike.name, strikeDue, boss, control };
 }
 
 function finish(profile, detail, status, day) {
   const expedition = { ...profile.expedition, phase: 'ended', result: status, detail };
+  delete expedition.control;
+  delete expedition.strikeDelayed;
   if (status === 'defeat') {
     const record = battleRecord(profile);
     const recovery = recoveryCharges(profile, record);
@@ -229,11 +260,25 @@ function fight(profile, expedition, action, day) {
   const reflected = turn.reflectsAttack ? hit : 0;
   enemyHealth = Math.max(0, enemyHealth - (hit - reflected));
   if (reflected) detail += `鏡面把 ${reflected} 點傷害折回你身上。`;
-  const incoming = defending ? turn.guarded : turn.damage;
+  let control = expedition.control;
+  if (assist?.control && enemyHealth && hit > reflected) {
+    const effect = companionControlEffect(assist.control, turn.boss);
+    if (effect.mode === 'immune') detail += effect.preview;
+    else {
+      control = assist.control;
+      detail += `${enemy.name}受到${effect.name}。`;
+    }
+  }
+  const enemyTurn = control === expedition.control ? turn : combatTurn({ ...expedition, control });
+  const spentControl = enemyHealth && enemyTurn.strikeDue && enemyTurn.control;
+  if (spentControl?.mode === 'delay') detail += `${enemy.name}的${turn.strikeName}因減速延後一回合。`;
+  if (spentControl?.mode === 'miss') detail += `${enemy.name}的${turn.strikeName}因致盲落空。`;
+  if (spentControl?.mode === 'weaken') detail += '首領抵抗致盲，這次招式傷害減半。';
+  const incoming = defending ? enemyTurn.guarded : enemyTurn.damage;
   const damage = enemyHealth === 0 ? 0 : Math.max(0, incoming - (assist?.guard ?? 0));
   health = Math.max(0, health - damage - reflected);
   if (damage) detail += `${enemy.name}的${turn.strikeName}造成 ${damage} 點傷害。`;
-  else if (enemyHealth && turn.damage && defending) detail += `你擋下了${enemy.name}的${turn.strikeName}。`;
+  else if (enemyHealth && enemyTurn.damage && defending) detail += `你擋下了${enemy.name}的${turn.strikeName}。`;
   else if (enemyHealth && turn.tethered) detail += `纜繩拉緊，你穩住腳步，避開了${turn.strikeName}。`;
   const next = { ...profile, bread, ...(life !== profile.life && { life }), expedition: { ...expedition,
     ...(assist && { assist: assist.name }),
@@ -241,6 +286,9 @@ function fight(profile, expedition, action, day) {
     ...(breakingFormation && { formationBroken: true }),
     ...((rigging || countering) && { professionResponse: action }),
     health, enemyHealth, round: expedition.round + 1, detail } };
+  if (control && !spentControl && enemyHealth) next.expedition.control = control;
+  else delete next.expedition.control;
+  if (spentControl?.mode === 'delay') next.expedition.strikeDelayed = true;
   if (tethering) next.expedition.tethered = true;
   else delete next.expedition.tethered;
   if (foundTrueMirror && turn.exposesSeal && enemyHealth) {
@@ -258,6 +306,7 @@ function fight(profile, expedition, action, day) {
       round: 0, enemyHealth: following.health, detail: waveDetail };
     delete next.expedition.interrupted;
     delete next.expedition.formationBroken;
+    delete next.expedition.strikeDelayed;
     return change(next, `第 ${battle.wave + 1} 波結束　${waveDetail}`);
   }
   return change(next, `第 ${next.expedition.round} 回合　${next.expedition.detail}`);

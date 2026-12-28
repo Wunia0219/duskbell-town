@@ -10,19 +10,19 @@ export function isPetTalk(action) {
   return /^pet-[a-z]+-talk-[0-2]$/.test(action);
 }
 
-// One assist per encounter, alongside the traveler's attack. Guard lasts for this turn only.
-function skill(name, bonus, guard = 0, heal = 0) {
+// One assist per expedition, alongside the traveler's attack. Guard lasts for this turn only.
+function skill(name, bonus, guard = 0, heal = 0, control) {
   const effects = [bonus && `傷害 +${bonus}`, guard && `減傷 ${guard}`, heal && `回復 ${heal}`];
-  return { name, bonus, guard, heal, label: `${name} · ${effects.filter(Boolean).join('、')}` };
+  return { name, bonus, guard, heal, ...(control && { control }), label: `${name} · ${effects.filter(Boolean).join('、')}` };
 }
 
 const moves = {
-  slime: [skill('黏液減速', 1, 2), skill('軟體護盾', 0, 7), skill('細胞再生', 0, 3, 6)],
+  slime: [skill('黏液減速', 1, 2, 0, 'slow'), skill('軟體護盾', 0, 7), skill('細胞再生', 0, 3, 6)],
   dragon: [skill('火花', 3), skill('肉肉護盾', 1, 6), skill('我的飯票不能死', 0, 8, 3)],
   chest: [skill('咬擊', 3), skill('誘餌', 0, 7), skill('吞噬增益', 3, 5)],
   frog: [skill('鼓舞', 1, 0, 3), skill('王室威壓', 2, 4), skill('朕命令你跪下', 2, 8)],
   cat: [skill('夜視', 2, 1), skill('靈體閃避', 0, 8), skill('九命庇護', 0, 5, 5)],
-  mushroom: [skill('尖叫', 2, 1), skill('致盲孢子', 1, 6), skill('麻痺孢子', 2, 8)],
+  mushroom: [skill('尖叫', 2, 1), skill('致盲孢子', 1, 6, 0, 'blind'), skill('麻痺孢子', 2, 8)],
   chick: [skill('啄擊', 3), skill('金光閃耀', 2, 4), skill('黃金黎明', 3, 0, 6)],
   stone: [skill('沉默不語', 0, 4), skill('堅硬', 0, 8), skill('堅不可摧', 1, 8, 2)]
 };

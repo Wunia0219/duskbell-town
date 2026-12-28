@@ -2,7 +2,8 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { companions } from '../src/companion-stories.js';
 import { accompany, advanceCompanion, availableSkills, companionScene } from '../src/companions.js';
-import { advanceRedHeart } from '../src/red-heart.js';
+import { drawCourtBattle } from '../src/court-battles.js';
+import { advanceRedHeart, combatTurn } from '../src/red-heart.js';
 import { openGame } from '../src/store.js';
 
 test('one peaceful traveler can meet all eight without spending an extra trip, and read each choice', t => {
@@ -62,13 +63,55 @@ test('all 24 assists respect thresholds, prevent repeat use and apply stated dam
       if (count < 3) assert.equal(advanceRedHeart(profile, `heart-assist-${count}`), null);
       for (const [i, move] of moves.entries()) {
         const result = advanceRedHeart(profile, `heart-assist-${i}`).profile;
-        assert.equal(result.expedition.health, Math.max(0, 6 + move.heal - (8 - move.guard)));
+        const damage = move.control ? 0 : Math.max(0, 8 - move.guard);
+        assert.equal(result.expedition.health, Math.max(0, 6 + move.heal - damage));
         assert.equal(result.expedition.enemyHealth, 14 - 2 - move.bonus);
         assert.equal(result.expedition.assist, move.name);
+        assert.equal(result.expedition.control, undefined);
         assert.equal(advanceRedHeart(result, 'heart-assist-0'), null);
       }
     }
   }
+});
+
+test('all four boss final waves resist slow and halve the blinded strike after battle modifiers', () => {
+  for (const court of ['heart', 'club', 'spade', 'diamond']) {
+    const battle = drawCourtBattle(court, () => 0.9);
+    for (const modifier of [{}, { supported: true }, { mirrorDuel: true }]) {
+      const expedition = { phase: 'fight', court, battle: { ...battle, wave: battle.waves.length - 1 },
+        health: 12, enemyHealth: battle.waves.at(-1).health, round: court === 'diamond' ? 3 : 0, ...modifier };
+      const profile = { stage: 'complete', companion: 'slime', friends: { slime: { bond: 0 } }, expedition };
+      const immune = advanceRedHeart(profile, 'heart-assist-0').profile.expedition;
+      assert.match(immune.detail, /首領免疫減速/);
+      assert.equal(immune.control, undefined);
+      assert.equal(immune.strikeDelayed, undefined);
+
+      const blindProfile = { ...profile, companion: 'mushroom', friends: { mushroom: { bond: 300 } } };
+      const blinded = advanceRedHeart(blindProfile, 'heart-assist-1').profile;
+      assert.equal(blinded.expedition.control, 'blind');
+      const turn = combatTurn(blinded.expedition);
+      const normal = combatTurn({ ...blinded.expedition, control: undefined });
+      assert.equal(turn.damage, Math.ceil(normal.damage / 2));
+      assert.equal(turn.guarded, Math.ceil(normal.guarded / 2));
+      const defended = advanceRedHeart(blinded, 'heart-defend').profile.expedition;
+      assert.equal(defended.health, 12 - turn.guarded);
+      assert.equal(defended.control, undefined);
+      assert.match(defended.detail, /首領抵抗致盲/);
+    }
+  }
+});
+
+test('a reflected companion attack keeps its existing damage and guard without blinding the boss', () => {
+  const battle = drawCourtBattle('diamond', () => 0.9);
+  const enemyHealth = battle.waves.at(-1).health;
+  const profile = { stage: 'complete', companion: 'mushroom', friends: { mushroom: { bond: 300 } },
+    expedition: { phase: 'fight', court: 'diamond', battle: { ...battle, wave: battle.waves.length - 1 },
+      health: 12, enemyHealth, round: 1 } };
+  const assisted = advanceRedHeart(profile, 'heart-assist-1').profile.expedition;
+  assert.equal(assisted.enemyHealth, enemyHealth);
+  assert.equal(assisted.health, 7);
+  assert.equal(assisted.control, undefined);
+  assert.match(assisted.detail, /鏡面把 3 點傷害折回/);
 });
 
 test('bond never exceeds the daily or lifetime cap and each keepsake stays hidden until 1000', () => {

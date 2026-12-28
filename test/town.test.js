@@ -939,6 +939,111 @@ test('a completed tutorial save opens the private red-heart card with either rou
     .every(component => !component.label.startsWith('確認再入陵')));
 });
 
+test('companion control previews boss resistance and resumes one pending strike across old saves and replay', async t => {
+  const directory = mkdtempSync(join(tmpdir(), 'duskbell-companion-control-'));
+  const file = join(directory, 'test.sqlite');
+  let now = Date.parse('2026-12-27T04:59:59.999+08:00');
+  let game = openGame(file, () => now, () => 0.5);
+  t.after(() => {
+    game.close();
+    rmSync(directory, { recursive: true });
+  });
+
+  const slow = '42';
+  const blind = '43';
+  const used = '44';
+  const read = (player = slow) => game.read(player);
+  const act = (action, player = slow) => game.apply(player, read(player).version, action, read(player).day);
+  const interact = (event = input, player = slow) => respond({ ...event, user: { id: player } }, app, scope, game);
+  const control = (card, label) => card.components.flatMap(row => row.components).find(item => item.label?.startsWith(label));
+  const click = (card, label) => {
+    const item = control(card, label);
+    assert.ok(item, label);
+    return { ...button, customId: item.custom_id };
+  };
+  const press = (card, label, player = slow) => interact(click(card, label), player);
+  const receipt = card => card.content.match(/收據 #\d+/)?.[0];
+
+  for (const player of [slow, blind, used]) {
+    completeTutorial(game, player);
+    for (const action of ['pet-slime-invite', 'heart-enter', 'heart-fight']) assert.ok(act(action, player).receipt);
+  }
+  const oldSlow = read().profile;
+  const oldBoss = read(blind).profile;
+  const battle = drawCourtBattle('heart', () => 0.9);
+  oldBoss.companion = 'mushroom';
+  oldBoss.friends.mushroom = { bond: 300, joined: read(blind).day };
+  oldBoss.expedition.battle = { ...battle, wave: battle.waves.length - 1 };
+  oldBoss.expedition.enemyHealth = battle.waves.at(-1).health;
+  const oldUsed = read(used).profile;
+  oldUsed.expedition = { ...oldUsed.expedition, round: 1, assist: '黏液減速' };
+  game.close();
+  const db = new DatabaseSync(file);
+  const save = db.prepare('UPDATE saves SET profile = ? WHERE player = ?');
+  save.run(JSON.stringify(oldBoss), blind);
+  save.run(JSON.stringify(oldUsed), used);
+  db.close();
+  const resume = () => openGame(file, () => now, () => assert.fail('resuming combat must not draw again'));
+  now++;
+  game = resume();
+  assert.deepEqual(read().profile, oldSlow);
+  assert.deepEqual(read(blind).profile, oldBoss);
+  assert.doesNotMatch((await interact(input, used)).content, /受到減速|會因減速延後/);
+  assert.equal(act('heart-assist-0', used).receipt, undefined);
+  const bossWithSlime = { ...read(blind), profile: { ...read(blind).profile, companion: 'slime' } };
+  assert.match(renderCard(blind, bossWithSlime).content, /首領免疫減速/);
+
+  let card = await interact();
+  assert.match(card.content, /黏液減速.*下一次招式延後一回合/);
+  const slowEvent = click(card, '黏液減速');
+  card = await interact(slowEvent);
+  const slowReceipt = receipt(card);
+  assert.ok(slowReceipt);
+  assert.match(card.content, /重擊會因減速延後一回合/);
+  assert.equal(read().profile.expedition.control, 'slow');
+
+  let bossCard = await interact(input, blind);
+  assert.match(bossCard.content, /致盲孢子.*首領抵抗致盲.*傷害減半/);
+  const blindEvent = click(bossCard, '致盲孢子');
+  bossCard = await interact(blindEvent, blind);
+  const blindReceipt = receipt(bossCard);
+  assert.ok(blindReceipt);
+  assert.match(bossCard.content, /雙兔合擊將造成 6 點傷害，防禦可降至 2 點/);
+  assert.equal(read(blind).profile.expedition.control, 'blind');
+  game.close();
+  now += 86_400_000;
+  game = resume();
+  const pendingSlow = read();
+  const pendingBlind = read(blind);
+  assert.equal(receipt(await interact(slowEvent)), slowReceipt);
+  assert.equal(receipt(await interact(blindEvent, blind)), blindReceipt);
+  assert.deepEqual(read(), pendingSlow);
+  assert.deepEqual(read(blind), pendingBlind);
+
+  const delay = click(await interact(), '防禦');
+  card = await interact(delay);
+  const delayReceipt = receipt(card);
+  assert.ok(delayReceipt);
+  assert.match(card.content, /重擊因減速延後一回合/);
+  assert.equal(read().profile.expedition.health, 12);
+  assert.equal(read().profile.expedition.control, undefined);
+  assert.equal(read().profile.expedition.strikeDelayed, true);
+  const afterDelay = read();
+  assert.equal(receipt(await interact(delay)), delayReceipt);
+  assert.deepEqual(read(), afterDelay);
+  card = await press(card, '防禦');
+  assert.equal(read().profile.expedition.health, 11);
+  card = await press(card, '攻擊');
+  assert.match(card.content, /第 2\/2 波/);
+  assert.equal(read().profile.expedition.strikeDelayed, undefined);
+  assert.equal(control(card, '黏液減速'), undefined);
+
+  bossCard = await press(await interact(input, blind), '防禦', blind);
+  assert.match(bossCard.content, /首領抵抗致盲，這次招式傷害減半/);
+  assert.equal(read(blind).profile.expedition.health, 10);
+  assert.equal(read(blind).profile.expedition.control, undefined);
+});
+
 test('a private red-heart boss telegraphs both strikes, resumes after 05:00 and settles once', async t => {
   const directory = mkdtempSync(join(tmpdir(), 'red-heart-boss-'));
   const file = join(directory, 'test.sqlite');
