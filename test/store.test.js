@@ -9,7 +9,7 @@ import { advance, cottagePrice, gameDay, tripsUsed, residence } from '../src/fir
 import { courtProgress } from '../src/courts.js';
 import { advanceLife, lifeState } from '../src/life.js';
 import { fishingScene, fishingWeather } from '../src/fishing.js';
-import { marketQuote, tariffFor } from '../src/market.js';
+import { marketConditions, marketQuote, previousMarketQuote, tariffFor } from '../src/market.js';
 import { combatTurn } from '../src/red-heart.js';
 import { character, outfittingStatus, xpForLevel } from '../src/character.js';
 import { redHeartActs, redHeartCrown } from '../src/red-heart-story.js';
@@ -53,6 +53,27 @@ test('the five fishing spots can fill all 25 entries while using the ordinary st
   assert.equal(profile.life.stock.fish, 34);
   assert.equal(profile.life.mastery.fish, 1125);
   assert.match(fishingScene(profile, day(), 3).lines[0], /25\/25/);
+});
+
+test('the daily market combines seasons, fishing weather and public supply news within the price bounds', () => {
+  const observed = { seasons: new Set(), weather: new Set(), bulletins: new Set() };
+  let adjusted = false;
+  for (let offset = 0; offset < 365; offset++) {
+    const day = new Date(Date.UTC(2027, 0, 1 + offset)).toISOString().slice(0, 10);
+    const conditions = marketConditions(day);
+    assert.equal(conditions.weather, fishingWeather(day));
+    assert.ok(conditions.percent >= 70 && conditions.percent <= 130);
+    observed.seasons.add(conditions.season);
+    observed.weather.add(conditions.weather);
+    observed.bulletins.add(conditions.bulletin);
+    const tariff = tariffFor(300);
+    const current = marketQuote(day, tariff);
+    assert.equal(current.fish, Math.round(tariff.base * (conditions.percent / 100)));
+    assert.deepEqual(current, marketQuote(day, tariff));
+    if (current.fish !== previousMarketQuote(day, tariff).fish) adjusted = true;
+  }
+  assert.ok(adjusted);
+  for (const values of Object.values(observed)) assert.equal(values.size, 4);
 });
 
 test('advanced gathering and spot fishing count toward the next game day tariff only once', t => {
@@ -850,16 +871,16 @@ test('daily buyback quotes are shared, bounded and stable within each Taiwan gam
   now += 60 * 60 * 1000;
   assert.deepEqual(game.read(player).quote, updated.quote);
 
-  let prior = updated.quote;
+  const base = { material: 14, herbs: 14, fish: 14, salve: 28 };
+  const pricesSeen = Object.fromEntries(Object.keys(base).map(item => [item, new Set()]));
   for (let offset = 1; offset <= 62; offset += 1) {
     const current = marketQuote(gameDay(now + offset * 86_400_000));
-    const base = { material: 14, herbs: 14, fish: 14, salve: 28 };
     for (const [item, price] of Object.entries(current)) {
       assert.ok(price >= base[item] * 0.7 && price <= base[item] * 1.3);
-      assert.notEqual(price, prior[item]);
+      pricesSeen[item].add(price);
     }
-    prior = current;
   }
+  assert.ok(Object.values(pricesSeen).every(prices => prices.size > 1));
 });
 
 test('material sale proceeds buy one cottage, including exactly 1,000 silver', t => {

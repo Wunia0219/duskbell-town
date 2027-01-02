@@ -7,6 +7,7 @@ import { DatabaseSync } from 'node:sqlite';
 import { Collection, ComponentType as Type, ContainerBuilder, MessageFlags, Routes } from 'discord.js';
 import { openGame } from '../src/store.js';
 import { fishingWeather } from '../src/fishing.js';
+import { previousMarketQuote } from '../src/market.js';
 import { courts, courtProgress } from '../src/courts.js';
 import { alternateEndings, branches } from '../src/alternate-endings.js';
 import { discoveries } from '../src/investigation.js';
@@ -3302,7 +3303,7 @@ test('an old private quote refreshes at 05:00 before the sale and shows the cott
 
   const posted = await press(await interact(input), '去市集');
   assert.match(posted.content, /普通材料收購 18 銀／份/);
-  assert.match(findButton(posted, '全賣 2 份 · +36 銀').custom_id, /:sell-all:2026-12-26$/);
+  assert.match(findButton(posted, '全賣 2 份 · +36 銀').custom_id, /:market-sell-material-2-18:2026-12-26$/);
   now += 1;
   const refresh = await press(posted, '全賣 2 份 · +36 銀');
   assert.match(refresh.content, /請確認下方的新價格/);
@@ -3316,6 +3317,70 @@ test('an old private quote refreshes at 05:00 before the sale and shows the cott
   assert.match(housing.content, /升級為溫馨小屋需 1,000 銀/);
   assert.match(housing.content, /還差 806 銀/);
   assert.equal(findButton(housing, '確認入住溫馨小屋 · 1,000 銀'), undefined);
+});
+
+test('custom market quantities require a current price and produce one receipt for the selected amount', async t => {
+  let now = Date.parse('2026-12-27T04:59:59.999+08:00');
+  const game = openGame(':memory:', () => now, () => 0.5);
+  t.after(() => game.close());
+  completeTutorial(game);
+  const read = () => game.read('42');
+  const apply = action => game.apply('42', read().version, action, read().day);
+  for (const action of ['heart-enter', 'heart-investigate', 'heart-observe', 'heart-door', 'life-gather', 'life-gather', 'life-gather']) {
+    assert.ok(apply(action).receipt, action);
+  }
+  const interact = event => respond(event, app, scope, game);
+  const click = (card, label) => {
+    const control = card.components.flatMap(row => row.components).find(item => item.label?.startsWith(label));
+    assert.ok(control, label);
+    return { ...button, customId: control.custom_id };
+  };
+  const press = (card, label) => interact(click(card, label));
+  const market = async () => press(await interact(input), '去市集');
+  const submit = (modal, amount) => ({ ...button, customId: modal.custom_id, isButton: () => false,
+    isModalSubmit: () => true, isFromMessage: () => true, fields: { getTextInputValue: () => amount } });
+  const before = read();
+  assert.equal(before.profile.materials, 4);
+  const first = await press(await market(), '選擇材料數量');
+  assert.match(first.title, /出售普通材料/);
+  assert.match((await interact(submit(first, '5'))).content, /可出售範圍內的整數/);
+  const oldReview = await interact(submit(first, '2'));
+  assert.match(oldReview.content, /2 份 · 18 銀／份[\s\S]*實收 36 銀/);
+  assert.deepEqual(read(), before);
+  now++;
+  const reset = read();
+  assert.match((await press(oldReview, '確認出售')).content, /請確認下方的新價格/);
+  assert.deepEqual(read(), reset);
+
+  const fresh = await press(await market(), '選擇材料數量');
+  const review = await interact(submit(fresh, '2'));
+  assert.match(review.content, /2 份 · 10 銀／份[\s\S]*實收 20 銀/);
+  const confirm = click(review, '確認出售');
+  const sold = await interact(confirm);
+  const settled = read();
+  assert.equal(settled.profile.materials, 2);
+  assert.equal(settled.profile.balance, before.profile.balance + 20);
+  assert.equal((await interact(confirm)).content.match(/收據 #\d+/)?.[0], sold.content.match(/收據 #\d+/)?.[0]);
+  assert.deepEqual(read(), settled);
+  assert.equal(apply('market-sell-material-1-99').receipt, undefined);
+  assert.deepEqual(read(), settled);
+
+  const produce = await press(await market(), '賣生活產物');
+  const herbs = await press(produce, '選擇鐘樓藥草數量');
+  const herbReview = await interact(submit(herbs, '2'));
+  await press(herbReview, '確認出售');
+  assert.equal(read().profile.life.stock.herbs, 1);
+  assert.equal(read().profile.balance, settled.profile.balance + 2 * settled.quote.herbs);
+
+  let changed = read();
+  for (let i = 0; i < 365 && previousMarketQuote(changed.day, changed.tariff).material === changed.quote.material; i++) {
+    now += 86_400_000;
+    changed = read();
+  }
+  assert.notEqual(previousMarketQuote(changed.day, changed.tariff).material, changed.quote.material);
+  const legacyButton = { ...button, customId: `duskbell:v2:42:${changed.version}:sell-one:${changed.day}` };
+  assert.match((await interact(legacyButton)).content, /請確認下方的新價格/);
+  assert.deepEqual(read(), changed);
 });
 
 test('a private street walk remembers the first response across 05:00, replay and SQLite reopen', async t => {

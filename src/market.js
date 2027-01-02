@@ -1,4 +1,6 @@
 import { activeExpedition, change } from './first-night.js';
+import { fishingWeather } from './fishing.js';
+import { lifeProducts, lifeState } from './life.js';
 
 const rates = [100, 110, 90, 120, 80, 130, 70];
 const tiers = [
@@ -13,17 +15,62 @@ export function tariffFor(count) {
   return tiers.findLast(tier => count >= tier.min);
 }
 
-export function marketQuote(day, { base: baseMaterialPrice } = tiers[0]) {
-  // Advance the cycle an extra two places each week so prices change across week boundaries too.
-  const days = Date.parse(`${day}T00:00:00Z`) / 86_400_000;
-  const index = days + 2 * Math.floor(days / 7);
-  const rate = rates[((index % rates.length) + rates.length) % rates.length] / 100;
+const seasons = [['冬季', 2], ['春季', 0], ['夏季', -2], ['秋季', 1]];
+const weatherRates = { 晴天: 0, 細雨: 5, 河霧: -4, 倒懸潮: 0 };
+const supplyNews = [['旅店添置庫存', 4], ['補給車到貨', -2], ['幾家商舖清理存貨', -4], ['渡口增開補給站', 2]];
+const cycleIndex = (value, count) => ((value % count) + count) % count;
+
+export function marketConditions(day) {
+  const date = new Date(day);
+  const days = date.valueOf() / 86_400_000;
+  const week = Math.floor(days / 7);
+  const weather = fishingWeather(day);
+  const [season, seasonRate] = seasons[Math.floor((date.getUTCMonth() + 1) / 3) % 4];
+  const [bulletin, supplyRate] = supplyNews[cycleIndex(week, supplyNews.length)];
+  const baseline = rates[cycleIndex(days + 2 * week, rates.length)];
+  const percent = Math.max(70, Math.min(130, baseline + seasonRate + weatherRates[weather] + supplyRate));
+  return { season, weather, bulletin, baseline, percent };
+}
+
+function quoteAtRate(baseMaterialPrice, percent) {
+  const rate = percent / 100;
   const material = Math.round(baseMaterialPrice * rate);
   return { material, herbs: material, fish: material, salve: Math.round(baseMaterialPrice * 2 * rate) };
 }
 
+export function marketQuote(day, { base } = tiers[0]) {
+  return quoteAtRate(base, marketConditions(day).percent);
+}
+
+export function previousMarketQuote(day, { base }) {
+  return quoteAtRate(base, marketConditions(day).baseline);
+}
+
+export const marketSaleAction = /^market-sell-(material|herbs|fish|salve)-([1-9][0-9]*)-([1-9][0-9]*)$/;
+export const marketQuantityAction = /^market-quantity-(material|herbs|fish|salve)-([1-9][0-9]*)$/;
+
 export function isMarketSale(action) {
-  return action === 'sell-one' || action === 'sell-all' || action?.startsWith('life-sell-');
+  return action === 'sell-one' || action === 'sell-all' || action?.startsWith('life-sell-') || marketSaleAction.test(action);
+}
+
+export function marketSaleOffer(profile, item, quantity, quote) {
+  const product = item === 'material' ? { name: '普通材料', unit: '份' } : lifeProducts[item];
+  const available = (item === 'material' ? profile.materials : profile.life?.stock?.[item]) ?? 0;
+  if (!Number.isSafeInteger(quantity) || quantity < 1 || quantity > available) return;
+  const price = quote[item];
+  return { item, ...product, quantity, price, total: quantity * price };
+}
+
+export function sellMarketQuantity(profile, day, quote, item, quantity, confirmedPrice) {
+  if (profile?.stage !== 'complete' || activeExpedition(profile)) return null;
+  if (confirmedPrice !== quote[item]) return { notice: '收購報價已更新，請確認下方的新價格後再出售。' };
+  const offer = marketSaleOffer(profile, item, quantity, quote);
+  if (!offer) return { notice: '可出售的數量不足，請重新選擇。' };
+  const updated = item === 'material' ? { materials: profile.materials - quantity } : {
+    life: { ...lifeState(profile, day), stock: { ...profile.life.stock, [item]: profile.life.stock[item] - quantity } }
+  };
+  return change({ ...profile, ...updated, balance: profile.balance + offer.total },
+    `出售${offer.name} ${quantity} ${offer.unit}`, offer.total);
 }
 
 export const eventShopPages = /^shop-(ferry|blue)$/;

@@ -25,7 +25,7 @@ import { activeExpedition, avatars } from './first-night.js';
 import { advancedLifeAction } from './life.js';
 import { contracts, orderPattern, reminderPattern } from './exchange.js';
 import { newsAction } from './gazette.js';
-import { eventShopPurchase } from './market.js';
+import { eventShopPurchase, isMarketSale, marketQuantityAction, marketSaleAction, marketSaleOffer, previousMarketQuote } from './market.js';
 import { actionUsesDay, cardPrefix, renderCard, shareItems } from './town-card.js';
 
 export function readScope(env) {
@@ -117,6 +117,15 @@ function nameModal(customId) {
   );
 }
 
+function quantityModal(customId, offer) {
+  return new ModalBuilder().setCustomId(customId).setTitle(`出售${offer.name}`).addLabelComponents(
+    new LabelBuilder().setLabel(`出售數量 · ${offer.price} 銀／${offer.unit}`).setTextInputComponent(
+      new TextInputBuilder().setCustomId('quantity').setStyle(TextInputStyle.Short)
+        .setMinLength(1).setMaxLength(16).setRequired(true)
+    )
+  );
+}
+
 async function showCard(interaction, state, page, history, preview) {
   const { art, ...card } = renderCard(interaction.user.id, state, page, history, preview);
   const images = await cardArt(art, interaction.message?.attachments);
@@ -149,6 +158,28 @@ export async function respond(interaction, appId, { guildId, channelId }, game) 
 
   let action = cardAction;
   let value = cardDay;
+  const quantity = marketQuantityAction.exec(action);
+  if (quantity && (interaction.isButton() || (interaction.isModalSubmit() && interaction.isFromMessage()))) {
+    const [, item, price] = quantity;
+    const state = game.read(player);
+    if (state.profile?.stage !== 'complete' || activeExpedition(state.profile)) return;
+    const page = item === 'material' ? 'market' : 'produce';
+    const current = state.version === version && value === state.day && Number(price) === state.quote[item];
+    if (!current) {
+      await interaction.deferUpdate();
+      return showCard(interaction, { ...state, notice: '數量或報價已更新，請重新確認。' }, page);
+    }
+    if (interaction.isButton()) {
+      const offer = marketSaleOffer(state.profile, item, 1, state.quote);
+      if (offer) return interaction.showModal(quantityModal(interaction.customId, offer));
+      await interaction.deferUpdate();
+      return showCard(interaction, state, page);
+    }
+    await interaction.deferUpdate();
+    const amount = interaction.fields.getTextInputValue('quantity').trim();
+    const offer = /^[1-9][0-9]*$/.test(amount) ? marketSaleOffer(state.profile, item, Number(amount), state.quote) : undefined;
+    return showCard(interaction, offer ? state : { ...state, notice: '請輸入可出售範圍內的整數。' }, page, [], offer);
+  }
   const news = newsAction.exec(action);
   const archive = /^issues-(\d{1,4})$/.exec(action);
   if ((interaction.isButton() && (action === 'gazette' || news || archive)) ||
@@ -217,6 +248,7 @@ export async function respond(interaction, appId, { guildId, channelId }, game) 
       !action?.startsWith('guild-') && !action?.startsWith('prop-room-') && !action?.startsWith('lantern-report-') &&
       !action?.startsWith('ticket-order-') &&
       !eventShopPurchase.test(action) &&
+      !marketSaleAction.test(action) &&
       !/^title-[a-z]+-off$/.test(action) &&
       !/^house-upgrade-[2-5]$/.test(action)) return;
   } else if (interaction.isStringSelectMenu() && /^entries-[a-z]+$/.test(action)) {
@@ -297,6 +329,12 @@ export async function respond(interaction, appId, { guildId, channelId }, game) 
   }
 
   await interaction.deferUpdate();
+  const sale = marketSaleAction.exec(action);
+  if (!sale && isMarketSale(action) && value !== undefined) {
+    const state = game.read(player);
+    const item = action.startsWith('life-sell-') ? action.split('-')[2] : 'material';
+    if (value === state.day && previousMarketQuote(state.day, state.tariff)[item] !== state.quote[item]) value = undefined;
+  }
   const result = game.apply(player, version, action, value);
   let page = 'home';
   if (action.startsWith('trail-')) page = 'trail';
@@ -333,6 +371,7 @@ export async function respond(interaction, appId, { guildId, channelId }, game) 
   if (action.startsWith('title-') && Object.hasOwn(chapters, action.split('-')[1])) page = `marks-${action.split('-')[1]}`;
   if (action.startsWith('wish-')) page = `album-${action.split('-')[1]}`;
   if (marketActions.has(action)) page = 'market';
+  if (sale) page = sale[1] === 'material' ? 'market' : 'produce';
   const eventOrder = eventShopPurchase.exec(action);
   if (eventOrder) page = `shop-${eventOrder[1]}`;
   if (action.startsWith('heart-enter') && !result.receipt) page = action === 'heart-enter' ? 'red-heart' : action.replace('heart-enter-', 'visit-');

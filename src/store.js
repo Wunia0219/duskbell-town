@@ -2,7 +2,7 @@ import { DatabaseSync } from 'node:sqlite';
 import { advance, gameDay } from './first-night.js';
 import { advanceLife, advancedLifeAction } from './life.js';
 import { fishingLocationAction } from './fishing.js';
-import { buyEventSupplies, eventShopPurchase, isMarketSale, marketQuote, tariffFor } from './market.js';
+import { buyEventSupplies, eventShopPurchase, isMarketSale, marketQuote, marketSaleAction, sellMarketQuantity, tariffFor } from './market.js';
 import { advanceRedHeart } from './red-heart.js';
 import { advanceStory } from './courts.js';
 import { advanceCase } from './residents.js';
@@ -50,6 +50,8 @@ function advanceGame({ profile, day, quote, tariff }, action, value, random, boa
   if (isMarketSale(action) && value !== day) {
     return { notice: '收購報價已更新，請確認下方的新價格後再出售。' };
   }
+  const sale = marketSaleAction.exec(action);
+  if (sale) return sellMarketQuantity(profile, day, quote, sale[1], Number(sale[2]), Number(sale[3]));
   if (action.startsWith('heart-enter') && value !== day && (value !== undefined || tariff.min > 0)) {
     return { notice: '今天的入陵費已更新，請重新確認後再出發。' };
   }

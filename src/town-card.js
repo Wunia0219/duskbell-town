@@ -4,7 +4,7 @@ import {
 } from './first-night.js';
 import { advancedLifeAction, dailyLifeActions, lifeJobs, lifeProducts, lifeState, masteryLimit, workshopScene } from './life.js';
 import { fishingLocationAction, fishingScene } from './fishing.js';
-import { eventShop, eventShopPages, eventShopPurchase, isMarketSale, openEventShops } from './market.js';
+import { eventShop, eventShopPages, eventShopPurchase, isMarketSale, marketConditions, marketQuantityAction, openEventShops } from './market.js';
 import { exchangeScene } from './exchange.js';
 import { newsScene } from './gazette.js';
 import { boboCautionLine, guildLines, ticketTheaterLines } from './faction-standing.js';
@@ -353,7 +353,8 @@ function journal(profile, page) {
 }
 
 export function actionUsesDay(action) {
-  return isMarketSale(action) || eventShopPurchase.test(action) || fishingLocationAction.test(action) || advancedLifeAction.test(action) ||
+  return isMarketSale(action) || marketQuantityAction.test(action) || eventShopPurchase.test(action) ||
+    fishingLocationAction.test(action) || advancedLifeAction.test(action) ||
     isPetTalk(action) || action === confirmBlackMarket || action === confirmPurseTheft ||
     action === confirmSealVerdict || action === confirmHoneyDisguise || action === confirmHoneyVerdict ||
     cargoActionUsesDay(action) || ticketOrderActionUsesDay(action) || guildLedgerActionUsesDay(action) ||
@@ -532,18 +533,27 @@ export function renderCard(player, state, page = 'home', history = [], preview) 
     if (extras.length) components.push(row(...extras));
     if (!scene.confirm) components.push(row(button('exchange', preview ? '回報價表' : '更新行情'),
       secondary('gazette', '本週傳聞'), secondary('market', '回市集'), secondary('home', '回到城鎮')));
+  } else if (inTown && (page === 'market' || page === 'produce') && preview?.item) {
+    const { item, name, unit, quantity, price, total } = preview;
+    lines.push('### 確認出售', `**${name}**　${quantity} ${unit} · ${price} 銀／${unit}`,
+      `本次實收 ${total} 銀，成交後餘額 ${profile.balance + total} 銀。`);
+    components.push(row(button(`market-sell-${item}-${quantity}-${price}`, `確認出售 · +${total} 銀`),
+      secondary(page, '返回價格表')));
   } else if (page === 'market' && inTown) {
+    const { season, weather, bulletin } = marketConditions(day);
     lines.push('### 啵啵的雜貨店', `黑麥麵包 ${prices.bread} 銀／份　｜　火把 ${prices.torch} 銀／份`,
       `普通材料收購 ${quote.material} 銀／份　｜　台灣時間每日 05:00 更新`,
+      `今日收購　${season} · ${weather} · ${bulletin}`,
       `背包　黑麥麵包 ×${profile.bread}　火把 ×${profile.torch}　普通材料 ×${profile.materials}`);
     const caution = boboCautionLine(profile);
     if (caution) lines.push(caution);
     components.push(row(button('buy-bread', `買麵包 · −${prices.bread} 銀`),
       button('buy-torch', `買火把 · −${prices.torch} 銀`)));
     if (profile.materials) {
-      const sales = [button('sell-one', `賣材料 1 份 · +${quote.material} 銀`)];
-      if (profile.materials > 1) sales.push(button('sell-all',
-        `全賣 ${profile.materials} 份 · +${profile.materials * quote.material} 銀`));
+      const sales = [button(`market-sell-material-1-${quote.material}`, `賣材料 1 份 · +${quote.material} 銀`)];
+      if (profile.materials > 1) sales.push(button(`market-sell-material-${profile.materials}-${quote.material}`,
+        `全賣 ${profile.materials} 份 · +${profile.materials * quote.material} 銀`),
+      secondary(`market-quantity-material-${quote.material}`, '選擇材料數量'));
       components.push(row(...sales));
     }
     components.push(row(secondary('honey', '劇院貨單'), secondary('exchange', '金牙行情'),
@@ -635,9 +645,10 @@ export function renderCard(player, state, page = 'home', history = [], preview) 
       const price = quote[id];
       lines.push(`${item.name} ×${count}　｜　${price} 銀／${item.unit}`);
       if (!count) continue;
-      const sales = [button(`life-sell-${id}-one`, `賣${item.name} 1 ${item.unit} · +${price} 銀`)];
-      if (count > 1) sales.push(button(`life-sell-${id}-all`,
-        `全賣${item.name} ${count} ${item.unit} · +${count * price} 銀`));
+      const sales = [button(`market-sell-${id}-1-${price}`, `賣${item.name} 1 ${item.unit} · +${price} 銀`)];
+      if (count > 1) sales.push(button(`market-sell-${id}-${count}-${price}`,
+        `全賣${item.name} ${count} ${item.unit} · +${count * price} 銀`),
+      secondary(`market-quantity-${id}-${price}`, `選擇${item.name}數量`));
       components.push(row(...sales));
     }
     components.push(row(secondary('market', '回市集'), secondary('life', '去生活'), secondary('home', '回到城鎮')));
