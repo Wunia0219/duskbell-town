@@ -8,16 +8,21 @@ import { character } from '../src/character.js';
 import { courtProgress, courts, hasFourCrowns, hasStorybook } from '../src/courts.js';
 import { portfolio } from '../src/exchange.js';
 import { residence, tripsUsed } from '../src/first-night.js';
-import { lifeState } from '../src/life.js';
+import { deepWorkOffer, lifeState } from '../src/life.js';
 import { earnedToday } from '../src/progression.js';
 import { combatTurn } from '../src/red-heart.js';
-import { collectionSize, successfulExpeditions } from '../src/relics.js';
+import { collectionSize, courtVisits, successfulExpeditions } from '../src/relics.js';
 import { investigationsUsed } from '../src/residents.js';
 import { openGame } from '../src/store.js';
 import { program } from '../src/theater.js';
 
 const dayLength = 86_400_000;
 const monday = Date.parse('2027-01-04T12:00:00+08:00');
+const firstDay = '2027-01-04';
+const simulationDays = 731;
+const longTest = {
+  skip: process.env.DUSKBELL_LONG_TEST !== '1' && 'Set DUSKBELL_LONG_TEST=1 to run the 731-day balance check'
+};
 
 function journey(t, start) {
   const directory = mkdtempSync(join(tmpdir(), 'duskbell-journey-'));
@@ -39,8 +44,7 @@ function journey(t, start) {
     game = connect();
   };
   const read = player => game.read(player);
-  const apply = (player, action, value) => {
-    const before = read(player);
+  const apply = (player, action, value, before = read(player)) => {
     const next = game.apply(player, before.version, action, value ?? before.day);
     assert.ok(next.receipt, `${player} ${before.day} ${action} ${next.notice ?? ''}`);
     assert.equal(next.version, before.version + 1);
@@ -59,7 +63,7 @@ function journey(t, start) {
     }
     return apply(player, 'enroll');
   };
-  return { file, read, apply, replay, enroll, reopen, at: timestamp => { time = timestamp; },
+  return { file, read, apply, replay, enroll, reopen, at: timestamp => { time = timestamp; }, reseed: value => { seed = value; },
     board: () => game.exchange(),
     attempt: (player, action) => game.apply(player, read(player).version, action, read(player).day) };
 }
@@ -199,9 +203,25 @@ function explore(run, read, court, fight) {
   assert.fail(`The simulated ${court} fight did not resolve in 40 turns`);
 }
 
-test('four offline routines exercise the real progression and reconcile two years of cash, homes and holdings', {
-  skip: process.env.DUSKBELL_LONG_TEST !== '1' && 'Set DUSKBELL_LONG_TEST=1 to run the 731-day balance check'
-}, t => {
+function readCourtStories(run, read) {
+  for (const court of Object.keys(courts)) {
+    const { research, readActs = 0, endingDay } = courtProgress(read().profile, court);
+    const prefix = court === 'heart' ? 'story-' : `story-${court}-`;
+    const unlocked = courts.heart.acts.filter(act => research >= act.threshold).length;
+    for (let act = readActs + 1; act <= unlocked; act++) run(`${prefix}read-${act}`);
+    if (unlocked === courts[court].acts.length && !endingDay) run(`${prefix}finish`);
+  }
+  const { profile } = read();
+  if (hasFourCrowns(profile) && !profile.finaleDay) run('story-finale');
+  if (hasStorybook(profile) && !profile.dinnerDay) run('story-dinner');
+}
+
+function affordableHomeAction(profile) {
+  const { index, next } = residence(profile);
+  if (next && profile.balance >= next.price + 100) return index === 0 ? 'house-buy' : `house-upgrade-${index + 1}`;
+}
+
+test('four offline routines exercise the real progression and reconcile two years of cash, homes and holdings', longTest, t => {
   const { apply, at, board, enroll, file, read, reopen, replay } = journey(t, monday);
   const routines = [
     { player: 'daily', active: () => true, trips: 2, work: 3 },
@@ -215,7 +235,7 @@ test('four offline routines exercise the real progression and reconcile two year
     enroll(player);
     for (const action of ['clue', 'enter', 'clear', 'report']) apply(player, action, action === 'clue' ? 'gear' : undefined);
   }
-  for (let day = 1; day < 731; day++) {
+  for (let day = 1; day < simulationDays; day++) {
     at(monday + day * dayLength);
     const market = board();
     for (const { player, active, trips, work, fights } of routines) {
@@ -251,21 +271,9 @@ test('four offline routines exercise the real progression and reconcile two year
       if (program(today).open) {
         for (const action of ['show-enter', 'show-rise', `show-choose-${day % 2}`, 'show-finish']) run(action);
       }
-      for (const court of tours) {
-        const found = courtProgress(state().profile, court);
-        const prefix = court === 'heart' ? 'story-' : `story-${court}-`;
-        for (let act = (found.readActs ?? 0) + 1; act <= courts[court].acts.length; act++) {
-          if (found.research < courts.heart.acts[act - 1].threshold) break;
-          run(`${prefix}read-${act}`);
-        }
-        if (courtProgress(state().profile, court).readActs === 8 && !found.endingDay) run(`${prefix}finish`);
-      }
-      const { profile } = state();
-      if (hasFourCrowns(profile) && !profile.finaleDay) run('story-finale');
-      if (hasStorybook(profile) && !profile.dinnerDay) run('story-dinner');
-      const home = residence(profile);
-      if (home.next && profile.balance >= home.next.price + 100) {
-        const action = home.index === 0 ? 'house-buy' : `house-upgrade-${home.index + 1}`;
+      readCourtStories(run, state);
+      const action = affordableHomeAction(state().profile);
+      if (action) {
         const bought = run(action);
         replay(player, action, bought);
       }
@@ -322,4 +330,127 @@ test('four offline routines exercise the real progression and reconcile two year
   assert.ok(character(combat).gear.every(slot => slot.unlocked));
   assert.ok(hasFourCrowns(read('weekends').profile));
   assert.ok(character(read('occasional').profile).level < 100);
+});
+
+test('two years of deep work schedules compare matched exploration and earning goals', longTest, t => {
+  const { apply, at, board, enroll, file, read, reseed } = journey(t, monday);
+  const calendars = [
+    { name: 'daily', plays: () => true, activeDays: 730 },
+    { name: 'weekends', plays: day => day % 7 >= 5, activeDays: 208 }
+  ];
+  const policies = [
+    { name: 'explore', every: 0 },
+    { name: 'occasional', every: 4 },
+    { name: 'fixed-offset', every: 1 }
+  ];
+  const scenarios = calendars.flatMap(calendar => policies.map(policy => ({
+    calendar, policy, player: `${calendar.name}-${policy.name}`, days: 0, visits: 0, offsets: 0, premium: 0, skippedTripMargin: 0
+  })));
+  const tours = Object.keys(courts);
+  for (const { player } of scenarios) {
+    enroll(player);
+    for (const [action, value] of [['clue', 'gear'], ['enter'], ['clear'], ['report']]) apply(player, action, value);
+  }
+
+  for (let day = 1; day < simulationDays; day++) {
+    at(monday + day * dayLength);
+    const issue = board().issue.id;
+    for (const scenario of scenarios) {
+      const { calendar, policy, player } = scenario;
+      if (!calendar.plays(day)) continue;
+      scenario.days++;
+      const offset = policy.every > 0 && scenario.days % policy.every === 0;
+      let state = read(player);
+      const run = (action, value) => {
+        state = apply(player, action, value, state);
+        return state;
+      };
+      if (!state.profile.companion) run('pet-slime-invite');
+      run('pet-slime-talk-0');
+      const plannedTrips = offset ? 1 : 2;
+      for (let i = 0; i < plannedTrips; i++) {
+        // Reuse the same drops and encounter draws at the same real visit number,
+        // even when the policies reach that visit on different dates.
+        reseed(24017 ^ Math.imul(scenario.visits + 1, 0x9e3779b1));
+        explore(run, () => state, tours[scenario.visits % tours.length], false);
+        assert.equal(state.profile.expedition.result, 'success');
+        scenario.visits++;
+      }
+      for (const action of ['life-gather', 'life-fish', 'life-gather']) run(action);
+      if (offset) {
+        const offer = deepWorkOffer(state.profile, state.day, state.quote);
+        assert.ok(offer, `${player} needs three intact outputs and a trip to offset`);
+        assert.equal(offer.tripsLeft, 0);
+        const action = `life-deep-sell-${offer.total}`;
+        const { profile } = state;
+        const before = state;
+        const sold = run(action);
+        assert.equal(sold.receipt.silver, offer.total);
+        assert.equal(sold.profile.experience - profile.experience, offer.experience);
+        assert.equal(successfulExpeditions(sold.profile), successfulExpeditions(profile));
+        assert.deepEqual(sold.profile.life.mastery, profile.life.mastery);
+        scenario.offsets++;
+        scenario.premium += offer.total - offer.base;
+        scenario.skippedTripMargin += before.quote.material * 2 - before.tariff.entry;
+      } else {
+        run('life-sell-herbs-all');
+        run('life-sell-fish-all');
+      }
+      run('sell-all');
+      if (!state.profile.issues?.[issue]) {
+        for (const step of ['witness', 'proof', 'press']) run(`news-${step}-${issue}`);
+      }
+      if (program(state.day).open) {
+        for (const action of ['show-enter', 'show-rise', `show-choose-${day % 2}`, 'show-finish']) run(action);
+      }
+      readCourtStories(run, () => state);
+      const home = affordableHomeAction(state.profile);
+      if (home) run(home);
+      assert.equal(tripsUsed(state.profile, state.day), 2);
+      assert.equal(lifeState(state.profile, state.day).used, 3);
+      assert.ok(earnedToday(state.profile, state.day) <= 100);
+    }
+  }
+
+  const relativeDay = date => date ? 1 + (Date.parse(date) - Date.parse(firstDay)) / dayLength : null;
+  const db = new DatabaseSync(file, { readOnly: true });
+  try {
+    const ledger = db.prepare(`SELECT SUM(silver) AS cash,
+      SUM(CASE WHEN action LIKE 'house-%' THEN -silver ELSE 0 END) AS housing,
+      COUNT(CASE WHEN action LIKE 'life-deep-sell-%' THEN 1 END) AS offsets,
+      MIN(CASE WHEN action = 'house-buy' THEN day END) AS firstHouse,
+      MIN(CASE WHEN action = 'house-upgrade-5' THEN day END) AS castle
+      FROM receipts WHERE player = ?`);
+    const experienceByCalendar = new Map();
+    for (const scenario of scenarios) {
+      const { calendar, policy, player, days, offsets, visits, premium, skippedTripMargin } = scenario;
+      const { profile } = read(player);
+      const receipts = ledger.get(player);
+      const { invested, current } = residence(profile);
+      assert.equal(days, calendar.activeDays);
+      assert.equal(offsets, policy.every ? Math.floor(days / policy.every) : 0);
+      assert.equal(receipts.offsets, offsets);
+      assert.equal(visits + offsets, days * 2);
+      assert.equal(successfulExpeditions(profile), visits + 1);
+      assert.equal(receipts.housing, invested);
+      assert.equal(receipts.cash, profile.balance);
+      if (!experienceByCalendar.has(calendar.name)) experienceByCalendar.set(calendar.name, profile.experience);
+      assert.equal(profile.experience, experienceByCalendar.get(calendar.name));
+
+      const tombs = Object.fromEntries(tours.map(key => {
+        const { research, readActs = 0 } = courtProgress(profile, key);
+        return [key, { visits: courtVisits(profile, key), research, chapters: readActs }];
+      }));
+      t.diagnostic(`deep-work ${JSON.stringify({ player, days, offsets, premium, skippedTripMargin,
+        cash: profile.balance, wealth: profile.balance + invested,
+        level: character(profile).level, xp: profile.experience,
+        housing: current.name, firstHouseDay: relativeDay(receipts.firstHouse), castleDay: relativeDay(receipts.castle),
+        successfulTrips: successfulExpeditions(profile), tombs,
+        crowns: tours.filter(key => profile.catalog.includes(`${courts[key].suit}王冠`)).length,
+        fourCrownsDay: relativeDay(profile.finaleDay), fullStoryDay: relativeDay(profile.dinnerDay), relics: collectionSize(profile)
+      })}`);
+    }
+  } finally {
+    db.close();
+  }
 });
