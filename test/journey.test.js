@@ -1,15 +1,16 @@
 import assert from 'node:assert/strict';
-import { mkdtempSync, rmSync } from 'node:fs';
+import { cpSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { test } from 'node:test';
+import { pathToFileURL } from 'node:url';
 import { canUseBossSupport, recoveryFees } from '../src/battle-recovery.js';
 import { character } from '../src/character.js';
 import { courtProgress, courts, hasFourCrowns, hasStorybook } from '../src/courts.js';
 import { portfolio } from '../src/exchange.js';
 import { prices, residence, tripsUsed } from '../src/first-night.js';
-import { deepWorkOffer, lifeState } from '../src/life.js';
+import { deepWorkBonusPercent, deepWorkOffer, lifeState } from '../src/life.js';
 import { earnedToday } from '../src/progression.js';
 import { combatTurn } from '../src/red-heart.js';
 import { collectionSize, courtVisits, successfulExpeditions } from '../src/relics.js';
@@ -24,8 +25,13 @@ const simulationDays = 731;
 const longTest = {
   skip: process.env.DUSKBELL_LONG_TEST !== '1' && 'Set DUSKBELL_LONG_TEST=1 to run the 731-day balance check'
 };
+const premiumTest = {
+  skip: process.env.DUSKBELL_PREMIUM_TEST !== '1' && 'Set DUSKBELL_PREMIUM_TEST=1 to compare the 10%, 20% and 30% recipe premiums'
+};
+const recipeComparison = premiumTest.skip ? longTest : premiumTest;
+const recipeTrialRates = [10, 20, 30];
 
-function journey(t, start) {
+function journey(t, start, open = openGame) {
   const directory = mkdtempSync(join(tmpdir(), 'duskbell-journey-'));
   const file = join(directory, 'test.sqlite');
   let time = start;
@@ -34,7 +40,7 @@ function journey(t, start) {
     seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0;
     return seed / 2 ** 32;
   };
-  const connect = () => openGame(file, () => time, random);
+  const connect = () => open(file, () => time, random);
   let game = connect();
   t.after(() => {
     game.close();
@@ -68,6 +74,47 @@ function journey(t, start) {
     board: () => game.exchange(),
     attempt: (player, action) => game.apply(player, read(player).version, action, read(player).day) };
 }
+
+async function trialPricing(t, premiumPercent) {
+  if (premiumPercent === deepWorkBonusPercent) return { open: openGame, quoteBatch: deepWorkOffer, premiumPercent };
+  const directory = mkdtempSync(join(tmpdir(), 'duskbell-premium-'));
+  t.after(() => rmSync(directory, { recursive: true }));
+  const source = join(directory, 'src');
+  // Substitute the single rate in a disposable module graph so settlement,
+  // receipts, spending decisions and the rest of the game still run normally.
+  cpSync(new URL('../src/', import.meta.url), source, { recursive: true });
+  writeFileSync(join(directory, 'package.json'), '{"type":"module"}\n');
+  const lifeFile = join(source, 'life.js');
+  const life = readFileSync(lifeFile, 'utf8');
+  const declaration = `export const deepWorkBonusPercent = ${deepWorkBonusPercent};`;
+  assert.equal(life.split(declaration).length, 2);
+  writeFileSync(lifeFile, life.replace(declaration, `export const deepWorkBonusPercent = ${premiumPercent};`));
+  const { openGame: open } = await import(pathToFileURL(join(source, 'store.js')));
+  const { deepWorkOffer: quoteBatch, deepWorkBonusPercent: loadedRate } = await import(pathToFileURL(lifeFile));
+  assert.equal(loadedRate, premiumPercent);
+  return { open, quoteBatch, premiumPercent };
+}
+
+test('premium trials change the simulated quote and receipt without changing the live rate', async t => {
+  const totals = [];
+  for (const premiumPercent of recipeTrialRates) {
+    const { open, quoteBatch } = await trialPricing(t, premiumPercent);
+    const { apply, enroll, read } = journey(t, monday, open);
+    const player = 'price-check';
+    enroll(player);
+    for (const [action, value] of [['clue', 'gear'], ['enter'], ['clear'], ['report'], ['life-gather'], ['life-gather'], ['life-gather']]) {
+      apply(player, action, value);
+    }
+    const { profile, day, quote } = read(player);
+    const offer = quoteBatch(profile, day, quote);
+    const rounded = Math.round(3 * quote.herbs * (100 + premiumPercent) / 100);
+    assert.equal(offer.total, rounded);
+    assert.equal(apply(player, `life-deep-sell-${offer.total}`).receipt.silver, rounded);
+    assert.equal(deepWorkOffer(profile, day, quote).total, Math.round(offer.base * (100 + deepWorkBonusPercent) / 100));
+    totals.push(rounded);
+  }
+  assert.ok(totals[0] < totals[1] && totals[1] < totals[2]);
+});
 
 test('a SQLite snapshot restores both travelers, open holdings, receipts and an unfinished trip', t => {
   const { apply, board, enroll, file, read } = journey(t, monday);
@@ -379,9 +426,10 @@ function prepareRecipes(run, read, schedule, results) {
   }
 }
 
-function compareDeepWork(t, route, recipes) {
+function compareDeepWork(t, route, recipes, { open = openGame, quoteBatch = deepWorkOffer,
+  premiumPercent = deepWorkBonusPercent, reuseControl = false } = {}) {
   const combat = route === 'combat';
-  const { apply, at, board, enroll, file, read, reseed } = journey(t, monday);
+  const { apply, at, board, enroll, file, read, reseed } = journey(t, monday, open);
   const calendars = [
     { name: 'daily', plays: () => true, activeDays: 730 },
     { name: 'weekends', plays: day => day % 7 >= 5, activeDays: 208 }
@@ -392,7 +440,7 @@ function compareDeepWork(t, route, recipes) {
     { name: 'fixed-offset', every: 1 }
   ];
   const scenarios = calendars.filter(calendar => recipes !== 'salves' || calendar.name === 'daily')
-    .flatMap(calendar => policies.map(policy => ({
+    .flatMap(calendar => policies.filter(policy => !reuseControl || policy.every > 0).map(policy => ({
       calendar, policy, player: `${calendar.name}-${policy.name}`, days: 0, visits: 0, offsets: 0, premium: 0, skippedTripMargin: 0,
       cashBlocks: 0, defeats: 0, rescue: 0, medical: 0, supplies: 0, breadUsed: 0,
       ...(recipes && { cooking: { batches: { salve: 0, stew: 0 }, produced: { salve: 0, stew: 0 },
@@ -438,9 +486,10 @@ function compareDeepWork(t, route, recipes) {
           return;
         }
         const { profile, day: gameDay, quote, tariff } = state;
-        const offer = deepWorkOffer(profile, gameDay, quote);
+        const offer = quoteBatch(profile, gameDay, quote);
         assert.ok(offer, `${player} needs three intact outputs and a trip to offset`);
         assert.equal(offer.tripsLeft, combat ? 1 : 0);
+        assert.equal(offer.total, Math.round(offer.base * (100 + premiumPercent) / 100));
         const sold = run(`life-deep-sell-${offer.total}`);
         if (cooking) {
           assert.deepEqual(offer.items.map(({ item, quantity }) => [item, quantity]), [[schedule.batch, 3]]);
@@ -567,7 +616,7 @@ function compareDeepWork(t, route, recipes) {
         assert.equal(sold.stew + stewUsed + (profile.life.stock.stew ?? 0), produced.stew);
         assert.equal(receipts.crafting, revenue.salve + revenue.stew);
         if (recipes === 'mixed' && policy.every !== 1) assert.ok(stewUsed > 0, `${player} must use some unsold soup`);
-        t.diagnostic(`recipe-cost ${JSON.stringify({ recipes, player, batches, offsets, produced, sold, stewUsed,
+        t.diagnostic(`recipe-cost ${JSON.stringify({ recipes, premiumPercent, player, batches, offsets, produced, sold, stewUsed,
           stewStock: profile.life.stock.stew ?? 0, revenue, materialValue,
           craftMargin: revenue.salve + revenue.stew - materialValue.salve - materialValue.stew })}`);
       }
@@ -576,7 +625,7 @@ function compareDeepWork(t, route, recipes) {
         const { research, readActs = 0 } = courtProgress(profile, key);
         return [key, { visits: courtVisits(profile, key), research, chapters: readActs }];
       }));
-      t.diagnostic(`deep-work ${JSON.stringify({ route, recipes, player, days, offsets, premium,
+      t.diagnostic(`deep-work ${JSON.stringify({ route, recipes, premiumPercent, player, days, offsets, premium,
         ...(combat ? { visits, defeats, rescue, medical, supplies, breadUsed, cashBlocks } : { skippedTripMargin }),
         cash: profile.balance, wealth: profile.balance + invested,
         level: character(profile).level, xp: profile.experience,
@@ -599,6 +648,17 @@ test('two years of deep work schedules compare matched exploration and earning g
 
 test('two years of combat deep work schedules compare offsets after supplies and recovery', longTest, t => compareDeepWork(t, 'combat'));
 
-test('two years of salve batches compare the premium after recipe inputs', longTest, t => compareDeepWork(t, 'combat', 'salves'));
+test('two years of salve batches compare the premium after recipe inputs', recipeComparison, t => compareDeepWork(t, 'combat', 'salves'));
 
-test('two years of mixed recipes compare actual stew sales, supplies and input costs', longTest, t => compareDeepWork(t, 'combat', 'mixed'));
+test('two years of mixed recipes compare actual stew sales, supplies and input costs', recipeComparison, t => compareDeepWork(t, 'combat', 'mixed'));
+
+for (const premiumPercent of recipeTrialRates.filter(rate => rate !== deepWorkBonusPercent)) {
+  for (const recipes of Object.keys(recipePlans)) {
+    test(`two years of ${recipes} at ${premiumPercent}% deep work premium`, premiumTest, async t => {
+      const pricing = await trialPricing(t, premiumPercent);
+      // Travelers who never offset are unaffected by the premium. The regular
+      // recipe runs above provide the shared baseline for all three rates.
+      compareDeepWork(t, 'combat', recipes, { ...pricing, reuseControl: true });
+    });
+  }
+}
