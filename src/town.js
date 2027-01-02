@@ -5,7 +5,7 @@ import { cardArt } from './card-art.js';
 import { framedReply } from './card-frame.js';
 import { courts } from './courts.js';
 import { companions } from './companion-stories.js';
-import { attributes } from './character.js';
+import { attributes, departureGearAction } from './character.js';
 import { professions } from './professions.js';
 import { confirmBlackMarket, confirmPurseTheft, recoverSeal, returnSeal } from './residents.js';
 import { confirmHoneyDisguise, correctHoneyRegister } from './honey.js';
@@ -319,7 +319,7 @@ export async function respond(interaction, appId, { guildId, channelId }, game) 
   if (action === confirmPurseTheft) page = result.receipt ? 'seal-inquiry' : 'purse-theft';
   if (action.startsWith('pet-')) page = `friend-${action.split('-')[1]}`;
   if (action.startsWith('show-')) page = 'theater';
-  if (action.startsWith('build-')) page = 'character';
+  if (action.startsWith('build-')) page = departureGearAction.exec(action)?.[2] ?? 'character';
   if (action.startsWith('build-profession-') || action === 'build-preset-profession') page = 'profession';
   if (action.startsWith('note-')) page = `notes-${action.split('-')[1]}`;
   if (action.startsWith('story-')) {

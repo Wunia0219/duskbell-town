@@ -4,6 +4,7 @@ export const standardGuard = { health: 14, heavy: 8 };
 export const weeklyEliteLimit = 2;
 export const butterflySeal = '蝶頁封印';
 export const undertowStrike = '倒懸回流';
+export const shieldRush = '交盾突進';
 const eliteLabel = '精英';
 const bossLabel = '首領';
 const eliteSilver = { heart: 2, club: 4, spade: 7, diamond: 10 };
@@ -52,7 +53,7 @@ const eliteKnight = blackFeather('黑羽精英騎士', 15, 10);
 const captainShade = {
   name: '黑羽團長的殘影', health: 18,
   strikes: [
-    { name: '交盾突進', warning: '團長舉起黑羽旗，前排騎士交錯換盾。', damage: 12, guarded: 3 },
+    { name: shieldRush, warning: '團長舉起黑羽旗，前排騎士交錯換盾。', damage: 12, guarded: 3 },
     { name: '黑羽回鋒', warning: '盾列穩住兩翼，團長把長劍收向側腰。', damage: 10, guarded: 1, breakable: false }
   ]
 };

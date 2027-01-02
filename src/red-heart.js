@@ -8,7 +8,7 @@ import { companions } from './companion-stories.js';
 import { attributes, awardOutfitting, character, expeditionBonuses } from './character.js';
 import { drawEncounter, logEncounter } from './encounters.js';
 import {
-  butterflySeal, drawCourtBattle, isBossEncounter, isEliteEncounter, standardGuard, undertowStrike, weeklyEliteReward
+  butterflySeal, drawCourtBattle, isBossEncounter, isEliteEncounter, shieldRush, standardGuard, undertowStrike, weeklyEliteReward
 } from './court-battles.js';
 import { battleRecord, bossAttackMultiplier, bossVictoryTitle, canUseBossSupport, recoveryCharges } from './battle-recovery.js';
 import { canStartMirror, mirrorVictoryTitle, mirrorWaves } from './mirror-duel.js';
@@ -86,9 +86,10 @@ const playerPoisonDamage = 1;
 const playerConditionTurns = 2;
 const playerConditions = {
   curse: { name: '詛咒', attribute: 'will', counter: '命中真身', effect: `攻擊傷害 −${playerCursePenalty} 點，最低 0 點` },
-  poison: { name: '中毒', attribute: 'vitality', counter: '繫好纜繩', effect: `每回合行動後受到 ${playerPoisonDamage} 點毒傷` }
+  poison: { name: '中毒', attribute: 'vitality', counter: '繫好纜繩', effect: `每回合行動後受到 ${playerPoisonDamage} 點毒傷` },
+  fear: { name: '恐懼', attribute: 'will', counter: '破陣', effect: '暫時無法呼叫夥伴援護' }
 };
-const strikeConditions = { [butterflySeal]: 'curse', [undertowStrike]: 'poison' };
+const strikeConditions = { [butterflySeal]: 'curse', [undertowStrike]: 'poison', [shieldRush]: 'fear' };
 
 function conditionFromStrike(expedition, profile, strike, warded) {
   const kind = strikeConditions[strike];
@@ -146,7 +147,7 @@ export function combatTurn(expedition, profile) {
   const boss = Boolean(finalWave && isBossEncounter(expedition));
   const control = companionControlEffect(expedition.control, boss);
   const incomingCondition = boss && round !== 2 ? conditionFromStrike(expedition, profile, strike.name,
-    Boolean(exposed || tethered)) : undefined;
+    Boolean(exposed || tethered || formationBroken)) : undefined;
   // Published boss damage already includes the ordinary final-wave multiplier.
   let damageFactor = 1;
   if (finalWave) {
@@ -180,7 +181,7 @@ export function combatTurn(expedition, profile) {
   return { enemy, attack, damage, guarded, intent, canInterrupt, canBreakFormation, formation, formationBroken,
     shielded, tide, canTether, tethered, mirrorSide, exposesSeal, reflectsAttack, strikeName: strike.name, strikeDue, boss,
     control, curseBonus, incomingCondition, playerCondition: playerCondition && {
-      ...playerConditions[playerCondition.kind], turns: playerCondition.turns
+      ...playerConditions[playerCondition.kind], ...playerCondition
     } };
 }
 
@@ -275,6 +276,7 @@ function fight(profile, expedition, action, day) {
   if (requested) {
     assist = availableSkills(profile)[Number(requested[1])];
     if (!assist || expedition.assist) return null;
+    if (turn.playerCondition?.kind === 'fear') return { notice: '恐懼尚未解除，暫時無法呼叫夥伴援護。' };
     const restored = Math.min(assist.heal, full - health);
     health += restored;
     hit = turn.attack + assist.bonus;

@@ -2024,8 +2024,10 @@ test('a private spade boss exposes its formation windows and resumes a broken li
   card = await interact(breakAction);
   assert.match(card.content, /已處理/);
   assert.match(card.content, /交盾突進將造成 12 點傷害[\s\S]*盾陣已破/);
+  assert.match(card.content, /已破陣，這次可避開恐懼/);
   assert.equal(read().version, broken.version);
   card = await press(card, '防禦');
+  assert.equal(read().profile.expedition.playerCondition, undefined);
   assert.match(card.content, /現在攻擊能造成 6 點傷害/);
   card = await press(card, '攻擊');
   assert.match(card.content, /黑羽團長的殘影 1\/18/);
@@ -2229,9 +2231,10 @@ test('a private diamond boss distinguishes mirrors, reflects attacks and keeps a
   assert.deepEqual(read(), victory);
 });
 
-for (const [court, kind, name, attribute, stat, strike, guarded] of [
-  ['diamond', 'curse', '詛咒', 'will', '意志', '蝶頁封印', 5],
-  ['club', 'poison', '中毒', 'vitality', '體質', '倒懸回流', 6]
+for (const [court, kind, name, attribute, stat, strike, guarded, warningRound, firstAttack] of [
+  ['diamond', 'curse', '詛咒', 'will', '意志', '蝶頁封印', 5, 3, 3],
+  ['club', 'poison', '中毒', 'vitality', '體質', '倒懸回流', 6, 3, 7],
+  ['spade', 'fear', '恐懼', 'will', '意志', '交盾突進', 3, 0, 5]
 ]) {
   test(`${strike} previews ${kind} resistance and resumes its remaining turns without duplicate application`, async t => {
     const directory = mkdtempSync(join(tmpdir(), `duskbell-player-${kind}-`));
@@ -2263,9 +2266,13 @@ for (const [court, kind, name, attribute, stat, strike, guarded] of [
       const { expedition } = profile;
       const { battle } = expedition;
       profile.attributes = { [attribute]: allocation };
+      if (kind === 'fear') {
+        profile.companion = 'slime';
+        profile.friends = { slime: { bond: 0, joined: expedition.day } };
+      }
       delete expedition.bonuses[attribute];
       Object.assign(expedition, { battle: { ...battle, wave: battle.waves.length - 1 },
-        enemyHealth: battle.waves.at(-1).health, round: 3 });
+        enemyHealth: battle.waves.at(-1).health, round: warningRound });
       old.set(player, profile);
     }
     game.close();
@@ -2304,11 +2311,17 @@ for (const [court, kind, name, attribute, stat, strike, guarded] of [
     assert.equal(receipt(await interact(seal)), receipt(applied));
     assert.deepEqual(read(), pending);
 
-    const hit = click(await interact(), '攻擊');
+    const resumedCard = await interact();
+    if (kind === 'fear') {
+      assert.ok(!resumedCard.components.flatMap(row => row.components).some(item => item.label?.startsWith('黏液減速')));
+      assert.equal(apply('heart-assist-0', ready).receipt, undefined);
+      assert.deepEqual(read(), pending);
+    }
+    const hit = click(resumedCard, '攻擊');
     const first = await interact(hit);
     const afterFirst = read();
     assert.deepEqual(afterFirst.profile.expedition.playerCondition, { kind, turns: 1 });
-    assert.equal(afterFirst.profile.expedition.enemyHealth, pending.profile.expedition.enemyHealth - (kind === 'curse' ? 3 : 7));
+    assert.equal(afterFirst.profile.expedition.enemyHealth, pending.profile.expedition.enemyHealth - firstAttack);
     assert.equal(afterFirst.profile.expedition.health, pending.profile.expedition.health - (kind === 'poison' ? 1 : 0));
     assert.ok(receipt(first));
     assert.equal(receipt(await interact(hit)), receipt(first));
@@ -2317,6 +2330,9 @@ for (const [court, kind, name, attribute, stat, strike, guarded] of [
     assert.match(finished.content, new RegExp(`${name}已解除`));
     assert.equal(read().profile.expedition.playerCondition, undefined);
     assert.equal(read().profile.expedition.health, pending.profile.expedition.health - (kind === 'poison' ? 2 : 0));
+    if (kind === 'fear') {
+      assert.ok(finished.components.flatMap(row => row.components).some(item => item.label?.startsWith('黏液減速')));
+    }
   });
 }
 
@@ -2520,6 +2536,75 @@ test('an old boss trip can preview, decline or choose a supported mirror duel an
   await interact({ ...button, isButton: () => false, isStringSelectMenu: () => true,
     customId: select.custom_id, values: ['mirror-heart'] });
   assert.equal(read().profile.title, '紅心鏡戰首勝');
+});
+
+test('departure loadouts keep the selected tomb and charge only on a fresh departure confirmation', async t => {
+  const directory = mkdtempSync(join(tmpdir(), 'duskbell-departure-loadout-'));
+  const file = join(directory, 'test.sqlite');
+  let now = Date.parse('2026-12-27T04:59:59.999+08:00');
+  let draws = 0;
+  const random = () => { draws++; return 0.5; };
+  let game = openGame(file, () => now, random);
+  t.after(() => {
+    game.close();
+    rmSync(directory, { recursive: true });
+  });
+  completeTutorial(game);
+  const read = () => game.read('42');
+  const interact = event => respond(event, app, scope, game);
+  const control = (card, label) => card.components.flatMap(row => row.components).find(item => item.label?.startsWith(label));
+  const click = (card, label) => {
+    const item = control(card, label);
+    assert.ok(item, label);
+    return { ...button, customId: item.custom_id };
+  };
+  const press = (card, label) => interact(click(card, label));
+  for (let i = 0; i < 2; i++) assert.ok(game.apply('42', read().version, 'build-add-strength').receipt);
+  assert.equal(read().profile.gear, undefined);
+
+  const hub = await press(await interact(input), '四王遺夢');
+  const preview = await press(hub, '探索方塊王陵');
+  const before = read();
+  const targetDraws = draws;
+  const oldDeparture = click(preview, '確認再入陵');
+  const wearBattle = click(preview, '穿上戰鬥裝');
+  assert.equal(await interact({ ...wearBattle, user: { id: '84' } }), undefined);
+  assert.deepEqual(read(), before);
+
+  const armed = await interact(wearBattle);
+  assert.match(armed.content, /探索方塊王陵[\s\S]*出發準備　攻擊 \+1/);
+  assert.equal(control(armed, '穿上戰鬥裝'), undefined);
+  const battle = read();
+  assert.deepEqual(battle.profile, { ...before.profile, gear: { heart: 'battle' } });
+  assert.equal(draws, targetDraws);
+  assert.match((await interact(oldDeparture)).content, /進度已更新[\s\S]*探索方塊王陵|探索方塊王陵[\s\S]*進度已更新/);
+  assert.deepEqual(read(), battle);
+
+  const prepared = await press(armed, '穿上探索裝');
+  assert.match(prepared.content, /探索方塊王陵[\s\S]*出發準備　攻擊 \+0/);
+  const traveling = read();
+  assert.deepEqual(traveling.profile, { ...before.profile, gear: { heart: 'travel' } });
+  game.close();
+  now++;
+  game = openGame(file, () => now, random);
+  const nextDay = read();
+  assert.notEqual(nextDay.day, traveling.day);
+  const replay = await interact(wearBattle);
+  assert.match(replay.content, /已處理/);
+  assert.match(replay.content, /探索方塊王陵[\s\S]*出發準備　攻擊 \+0/);
+  assert.deepEqual(read(), nextDay);
+  assert.equal(draws, targetDraws);
+
+  const ready = await press(replay, '穿上戰鬥裝');
+  const arrived = await press(ready, '確認再入陵');
+  const departure = read();
+  assert.equal(departure.profile.expedition.court, 'diamond');
+  assert.equal(departure.profile.expedition.bonuses.power, 1);
+  assert.equal(departure.profile.balance, before.profile.balance - departure.tariff.entry);
+  assert.deepEqual(departure.profile.trips, { day: departure.day, count: 1 });
+  assert.equal(game.apply('42', departure.version, 'build-wear-travel-visit-diamond').receipt, undefined);
+  assert.deepEqual(read(), departure);
+  assert.ok(control(arrived, '和平調查'));
 });
 
 test('an old traveler can choose professions from completed records and replay recommendations safely', async t => {

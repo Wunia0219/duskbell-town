@@ -59,7 +59,9 @@ test('gear changes combat and peaceful options only on new departures, and old f
 
 test('player status resistance uses effective attributes locked at departure', () => {
   const day = '2026-12-28';
-  for (const [court, attribute, kind] of [['diamond', 'will', 'curse'], ['club', 'vitality', 'poison']]) {
+  for (const [court, attribute, kind, strikeRound] of [
+    ['diamond', 'will', 'curse', 4], ['club', 'vitality', 'poison', 4], ['spade', 'will', 'fear', 1]
+  ]) {
     for (const [points, turns] of [[0, 2], [5, 2], [6, 1], [11, 1], [12, 0]]) {
       let traveler = profile;
       for (let i = 0; i < points; i++) traveler = advanceCharacter(traveler, `build-add-${attribute}`).profile;
@@ -67,7 +69,7 @@ test('player status resistance uses effective attributes locked at departure', (
       assert.equal(departed.expedition.bonuses[attribute], 10 + points);
       const fight = advanceRedHeart(departed, 'heart-fight', day).profile;
       const { battle } = fight.expedition;
-      const expedition = { ...fight.expedition, round: 4, battle: { ...battle, wave: battle.waves.length - 1 } };
+      const expedition = { ...fight.expedition, round: strikeRound, battle: { ...battle, wave: battle.waves.length - 1 } };
       // A profile different from the saved allocation must not change the trip's preview or resistance.
       const frozen = { ...fight, attributes: { [attribute]: 24 }, expedition };
       assert.equal(combatTurn(expedition, frozen).incomingCondition.turns, turns);

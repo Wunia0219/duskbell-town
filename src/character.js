@@ -8,6 +8,7 @@ export const attributes = {
   sense: '感知', charm: '魅力', will: '意志', luck: '幸運'
 };
 export const negotiationThreshold = 28;
+export const departureGearAction = /^build-wear-(battle|travel)-(red-heart|visit-(?:club|spade|diamond)|quiet-(?:heart|club|spade|diamond))$/;
 const attributeUses = {
   strength: '與敏捷合計提高王陵攻擊傷害。',
   agility: '與力量合計提高王陵攻擊傷害。',
@@ -15,7 +16,7 @@ const attributeUses = {
   intellect: '與感知合計達 24 可看調查提示，也和幸運一起提高麵包回復量。',
   sense: '與智力合計達 24 時，調查可看出一個錯誤選項。',
   charm: '與幸運合計達 28 時，可向守衛打聽通行方法。',
-  will: '與體質合計提高進場生命上限，也能縮短詛咒。',
+  will: '與體質合計提高進場生命上限，也能縮短恐懼與詛咒。',
   luck: '與魅力合計達 28 可交涉，也和智力一起提高麵包回復量。'
 };
 const builds = {
@@ -105,8 +106,7 @@ export function awardOutfitting(profile) {
   return { profile: { ...profile, outfitting }, reward: `整備委託補給普通${slot.slot}裝備` };
 }
 
-export function expeditionBonuses(profile) {
-  const { values: v } = character(profile);
+export function expeditionBonuses(profile, { values: v } = character(profile)) {
   return {
     power: Math.min(3, Math.floor((v.strength + v.agility - 20) / 4)),
     health: Math.min(8, Math.floor((v.vitality + v.will - 20) / 2)),
@@ -128,7 +128,8 @@ export function advanceCharacter(profile, action) {
     if (commission.status !== 'available') return { notice: outfittingLine(commission) };
     return change({ ...profile, outfitting: { granted: [] } }, '接下整備委託');
   }
-  const match = /^build-(add|preset|wear|toggle|profession)-([a-z]+)$/.exec(action);
+  const departureGear = departureGearAction.exec(action);
+  const match = /^build-(add|preset|wear|toggle|profession)-([a-z]+)$/.exec(departureGear ? `build-wear-${departureGear[1]}` : action);
   if (action === 'build-reset' && free < total) {
     return change({ ...profile, attributes: {} }, '收回自由點數');
   }

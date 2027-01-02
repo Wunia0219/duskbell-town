@@ -28,7 +28,7 @@ import { companions } from './companion-stories.js';
 import { availableSkills, companionScene, isPetTalk } from './companions.js';
 import { program, theaterScene } from './theater.js';
 import { earnedToday, dailyExperienceLimit } from './progression.js';
-import { attributeScene, characterScene, expeditionBonuses, levelAt, professionScene } from './character.js';
+import { attributeScene, character, characterScene, expeditionBonuses, levelAt, professionScene } from './character.js';
 import { activeProfession } from './professions.js';
 import { fieldScene, unlockedNotes } from './field-notes.js';
 import { album, crownTrips, wishLine } from './relics.js';
@@ -81,9 +81,13 @@ function expeditionScene(profile, day, page, tariff) {
     lines.push(`每週精英獎　剩 ${remaining}/${weeklyEliteLimit} 次 · ${court.suit}每次 +${amount} 銀。四陵共用，台灣時間週一 05:00 恢復。`);
     lines.push(wishLine(profile, key, day));
     if (profile.companion) lines.push(`同行　${companions[profile.companion].name} · 每趟親密 +5，上限 1,000。`);
-    const boosts = expeditionBonuses(profile);
+    const stats = character(profile);
+    const boosts = expeditionBonuses(profile, stats);
     lines.push(`出發準備　攻擊 +${boosts.power} · 生命 +${boosts.health}${boosts.hint ? ' · 可看提示' : ''}${boosts.negotiate ? ' · 可交涉' : ''}`);
-    const plan = { lines, key, scene: court.scene, actions: [] };
+    const gearActions = [['battle', '穿上戰鬥裝'], ['travel', '穿上探索裝']]
+      .filter(([mode]) => stats.gear.some(item => item.unlocked && item.mode !== mode))
+      .map(([mode, label]) => [`build-wear-${mode}-${page}`, label]);
+    const plan = { lines, key, scene: court.scene, actions: [], gearActions };
     if (!page.startsWith('quiet-')) plan.tip = itinerary(profile, key);
     if (tripsUsed(profile, day) >= dailyTrips) {
       lines.push('今日的王陵趟次已用完。台灣時間 05:00 補滿兩趟。');
@@ -226,7 +230,7 @@ function expeditionScene(profile, day, page, tariff) {
       if (profile.life?.stock?.salve && expedition.health < full) {
         supplies.push(['heart-salve', `抹藥膏 · 最多回復 ${salveHealing}（剩 ${profile.life.stock.salve}）`]);
       }
-      const assists = expedition.assist ? [] : availableSkills(profile);
+      const assists = expedition.assist || turn.playerCondition?.kind === 'fear' ? [] : availableSkills(profile);
       if (assists.length) lines.push('-# 這趟戰鬥可請夥伴援護一次，與你一起攻擊。一般援護減傷只在當回合生效。');
       for (const move of assists) {
         if (move.shield) {
@@ -751,6 +755,7 @@ export function renderCard(player, state, page = 'home', history = [], preview) 
     } else if (run?.phase === 'fight') {
       components.push(row(...options), ...adventure.supplies.map(([action, label]) => row(button(action, label))));
     } else if (options.length) components.push(row(...options));
+    if (adventure.gearActions?.length) components.push(row(...adventure.gearActions.map(([action, label]) => secondary(action, label))));
     if (adventure.mirrorAvailable) components.push(row(secondary('mirror', '查看鏡戰')));
     if (trail && page !== 'mirror') {
       const [, title] = encounters[run.court][run.encounter];
