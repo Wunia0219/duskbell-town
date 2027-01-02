@@ -2236,9 +2236,12 @@ test('a private diamond boss distinguishes mirrors, reflects attacks and keeps a
 for (const [court, stat, action, label, finding, bypass, act = 1] of [
   ['heart', 'strength', 'heart-pry', '【力量】撬開檢修蓋', '卡榫每響三聲才鬆一次', '等第三聲喀噠'],
   ['diamond', 'intellect', 'heart-decode', '【智力】讀懂架號暗記', '留下藍線的架格', '把書放進藍線那格'],
-  ['spade', 'agility', 'heart-lockwork', '【敏捷】輕解值星表的鎖扣', '值星表內頁刻著左肩羽記', '跟鏡中右肩別羽的人走', 2]
+  ['spade', 'agility', 'heart-lockwork', '【敏捷】輕解值星表的鎖扣', '值星表內頁刻著左肩羽記', '跟鏡中右肩別羽的人走', 2],
+  ['spade', 'strength', 'heart-intimidate', '【力量】托住落閘，請守衛指路', '騎士把手從劍柄上移開', '在碟裡放塊餅乾'],
+  ['spade', 'sense', 'heart-inspect', '【感知】查驗東牆的視線', '隔著木板看不見人', '敲西邊的傳聲孔', 4],
+  ['club', 'sense', 'heart-inspect', '【感知】察看閘門水痕', '讓潮水繞過浮村', '開宮城的引水閘', 6]
 ]) {
-  test(`${stat} offers a peaceful clue in its room and records a replayable response from legacy attributes`, async t => {
+  test(`${court} chapter ${act} offers a ${stat} clue and records a replayable response from legacy attributes`, async t => {
     const directory = mkdtempSync(join(tmpdir(), `duskbell-investigation-${stat}-`));
     const file = join(directory, 'test.sqlite');
     let now = Date.parse('2026-12-27T04:59:59.999+08:00');

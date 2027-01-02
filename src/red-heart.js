@@ -565,6 +565,8 @@ export function advanceRedHeart(profile, action, day, tariff = prices, random = 
     }
     case 'heart-pry':
     case 'heart-lockwork':
+    case 'heart-intimidate':
+    case 'heart-inspect':
     case 'heart-decode': {
       const response = attributeResponse(profile, expedition);
       if (expedition.observed || response?.action !== action) return null;
