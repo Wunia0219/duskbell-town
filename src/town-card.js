@@ -2,7 +2,7 @@ import { ButtonStyle, ComponentType, escapeMarkdown } from 'discord.js';
 import {
   activeExpedition, avatars, clues, dailyTrips, masks, origins, prices, residence, tripsUsed
 } from './first-night.js';
-import { dailyLifeActions, lifeJobs, lifeProducts, lifeState, masteryLimit } from './life.js';
+import { advancedLifeAction, dailyLifeActions, lifeJobs, lifeProducts, lifeState, masteryLimit, workshopScene } from './life.js';
 import { fishingLocationAction, fishingScene } from './fishing.js';
 import { eventShop, eventShopPages, eventShopPurchase, isMarketSale, openEventShops } from './market.js';
 import { exchangeScene } from './exchange.js';
@@ -13,7 +13,7 @@ import { canOpenPropRoom, propRoomActionUsesDay, propRoomScene } from './prop-ro
 import { canOpenLanternReport, lanternReportActionUsesDay, lanternReportScene } from './lantern-report.js';
 import { travelBook } from './travel-book.js';
 import {
-  activeCompanionDamageEffect, breadHealing, combatTurn, companionControlEffect, companionDamageEffect, maxHealth, salveHealing
+  activeCompanionDamageEffect, breadHealing, combatTurn, companionControlEffect, companionDamageEffect, maxHealth, salveHealing, stewHealing
 } from './red-heart.js';
 import { availableProfessionResponse } from './professions.js';
 import { hasCourtBattles, isBossEncounter, isEliteEncounter, weeklyEliteLimit, weeklyEliteReward } from './court-battles.js';
@@ -248,6 +248,9 @@ function expeditionScene(profile, day, page, tariff) {
       if (profile.life?.stock?.salve && expedition.health < full) {
         supplies.push(['heart-salve', `抹藥膏 · 最多回復 ${salveHealing}（剩 ${profile.life.stock.salve}）`]);
       }
+      if (profile.life?.stock?.stew && expedition.health < full) {
+        supplies.push(['heart-stew', `喝魚湯 · 最多回復 ${stewHealing}（剩 ${profile.life.stock.stew}）`]);
+      }
       const assists = expedition.assist || turn.playerCondition?.kind === 'fear' ? [] : availableSkills(profile);
       if (assists.length) lines.push('-# 這趟戰鬥可請夥伴援護一次，與你一起攻擊。一般援護減傷只在當回合生效。');
       for (const move of assists) {
@@ -350,7 +353,7 @@ function journal(profile, page) {
 }
 
 export function actionUsesDay(action) {
-  return isMarketSale(action) || eventShopPurchase.test(action) || fishingLocationAction.test(action) ||
+  return isMarketSale(action) || eventShopPurchase.test(action) || fishingLocationAction.test(action) || advancedLifeAction.test(action) ||
     isPetTalk(action) || action === confirmBlackMarket || action === confirmPurseTheft ||
     action === confirmSealVerdict || action === confirmHoneyDisguise || action === confirmHoneyVerdict ||
     cargoActionUsesDay(action) || ticketOrderActionUsesDay(action) || guildLedgerActionUsesDay(action) ||
@@ -610,8 +613,15 @@ export function renderCard(player, state, page = 'home', history = [], preview) 
         ...button(`life-${id}`, job.label), disabled: Boolean(job.input && !life.stock[job.input])
       }))));
     }
-    components.push(row(button('notes', '生活手記'), secondary('fishing', '魚種圖鑑'), secondary('gazette', '本週傳聞'),
-      secondary('market', '去市集'), secondary('home', '回到城鎮')));
+    components.push(row(button('notes', '生活手記'), secondary('fishing', '魚種圖鑑'), secondary('workshop', '進階採集與製作')),
+      row(secondary('gazette', '本週傳聞'), secondary('market', '去市集'), secondary('home', '回到城鎮')));
+  } else if (page === 'workshop' && inTown) {
+    const scene = workshopScene(profile, day);
+    lines.push(...scene.lines, `雲岸魚湯可在戰鬥中回復最多 ${stewHealing} 點生命。鍛造胚料會存為普通材料。`);
+    if (scene.actions.length) components.push(row(...scene.actions.map(([action, label, disabled]) => ({
+      ...button(action, label), disabled
+    }))));
+    components.push(row(secondary('life', '回到生活'), secondary('market', '去市集')));
   } else if (page === 'fishing' && inTown) {
     const scene = fishingScene(profile, day, dailyLifeActions - lifeState(profile, day).used);
     lines.push(...scene.lines);
@@ -825,7 +835,10 @@ export function renderCard(player, state, page = 'home', history = [], preview) 
     if (run?.phase === 'investigate' && options.some(item => item.label.length > 7)) {
       components.push(...options.map(item => row(item)));
     } else if (run?.phase === 'fight') {
-      components.push(row(...options), ...adventure.supplies.map(([action, label]) => row(button(action, label))));
+      const supplies = adventure.supplies.map(([action, label]) => button(action, label));
+      components.push(row(...options));
+      if (supplies.length > 2) components.push(row(...supplies.splice(0, 2)));
+      components.push(...supplies.map(item => row(item)));
     } else if (options.length) components.push(row(...options));
     if (adventure.gearActions?.length) components.push(row(...adventure.gearActions.map(([action, label]) => secondary(action, label))));
     if (adventure.mirrorAvailable) components.push(row(secondary('mirror', '查看鏡戰')));

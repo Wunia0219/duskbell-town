@@ -2539,6 +2539,77 @@ test('an old boss trip can preview, decline or choose a supported mirror duel an
   assert.equal(read().profile.title, '紅心鏡戰首勝');
 });
 
+test('advanced gathering and recipes share quota, carry old stock, and consume a bowl only once in combat', async t => {
+  const directory = mkdtempSync(join(tmpdir(), 'duskbell-workshop-'));
+  const file = join(directory, 'test.sqlite');
+  let now = Date.parse('2026-12-28T12:00:00+08:00');
+  let game = openGame(file, () => now, () => 0.5);
+  t.after(() => {
+    game.close();
+    rmSync(directory, { recursive: true });
+  });
+  completeTutorial(game);
+  const read = () => game.read('42');
+  const old = read().profile;
+  assert.match(game.apply('42', read().version, 'life-vein', read().day).notice, /需要採集熟練度 100/);
+  old.life = { stock: { herbs: 1, fish: 2, salve: 1 }, mastery: { gather: 175, craft: 200 } };
+  game.close();
+  const db = new DatabaseSync(file);
+  db.prepare('UPDATE saves SET profile = ? WHERE player = ?').run(JSON.stringify(old), '42');
+  db.close();
+  game = openGame(file, () => now, () => 0.5);
+
+  const apply = action => game.apply('42', read().version, action, read().day);
+  const interact = event => respond(event, app, scope, game);
+  const control = (card, label) => card.components.flatMap(row => row.components).find(item => item.label?.startsWith(label));
+  const click = (card, label) => {
+    const item = control(card, label);
+    assert.ok(item, label);
+    return { ...button, customId: item.custom_id };
+  };
+  const press = (card, label) => interact(click(card, label));
+  const workshop = async () => press(await press(await interact(input), '生活'), '進階採集與製作');
+  let card = await workshop();
+  assert.match(card.content, /本季可採霜芹/);
+  assert.equal(control(card, '採集季節野菜'), undefined);
+  assert.equal(control(card, '煮雲岸魚湯').disabled, true);
+  const before = read();
+  assert.equal(apply('life-stew').receipt, undefined);
+  assert.deepEqual(read(), before);
+  card = await press(card, '採集鐘樓礦脈');
+  card = await press(card, '採集季節野菜');
+  assert.match(card.content, /霜芹（季節野菜）/);
+  const recipe = click(card, '煮雲岸魚湯');
+  await interact(recipe);
+  const cooked = read();
+  assert.equal(cooked.profile.life.used, 3);
+  assert.deepEqual(cooked.profile.life.stock, { ...old.life.stock, fish: 1, ore: 1, plant: 0, stew: 1 });
+  assert.match((await interact(recipe)).content, /已處理/);
+  assert.deepEqual(read(), cooked);
+
+  now += 86_400_000;
+  for (let i = 0; i < 3; i++) assert.ok(apply('life-vein').receipt);
+  assert.equal(read().profile.advancedGathering, 5);
+  assert.equal(read().profile.life.stock.dust, 1);
+  now += 86_400_000;
+  const ingot = click(await workshop(), '製作鍛造胚料');
+  await interact(ingot);
+  assert.equal(read().profile.materials, old.materials + 1);
+  assert.equal(read().profile.life.stock.ore, 3);
+  assert.equal(read().profile.life.stock.dust, 0);
+  for (const action of ['pet-slime-invite', 'heart-enter', 'heart-fight', 'heart-defend', 'heart-attack']) assert.ok(apply(action).receipt);
+  assert.equal(read().profile.expedition.health, 8);
+  const bowl = click(await interact(input), '喝魚湯');
+  card = await interact(bowl);
+  assert.match(card.content, /喝了雲岸魚湯，回復 4 點生命/);
+  const healed = read();
+  assert.equal(healed.profile.expedition.health, 12);
+  assert.equal(healed.profile.life.stock.stew, 0);
+  assert.equal(healed.profile.life.stock.salve, 1);
+  assert.match((await interact(bowl)).content, /已處理/);
+  assert.deepEqual(read(), healed);
+});
+
 test('a fog catch from an old fishing save records and returns the lost float only once', async t => {
   const directory = mkdtempSync(join(tmpdir(), 'duskbell-fishing-float-'));
   const file = join(directory, 'test.sqlite');

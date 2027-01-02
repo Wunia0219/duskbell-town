@@ -17,6 +17,7 @@ import { availableProfessionResponse } from './professions.js';
 export const maxHealth = 12;
 export const breadHealing = 5;
 export const salveHealing = 8;
+export const stewHealing = 6;
 const materialsPerClear = 2;
 const pass = '紅心工坊通行牌';
 const tidePhases = [
@@ -317,13 +318,17 @@ function fight(profile, expedition, action, day) {
       hit = turn.attack;
       detail = `你用活結扣住石樁，順勢造成 ${hit} 點傷害。下回合可抵住${turn.strikeName}。`;
       break;
-    case 'heart-salve': {
-      if (!life?.stock?.salve) return { notice: '背包裡沒有旅行藥膏。' };
-      if (health === full) return { notice: '生命值已滿，藥膏還留在背包。' };
-      const healed = Math.min(full - health, salveHealing);
+    case 'heart-salve':
+    case 'heart-stew': {
+      const item = action === 'heart-salve' ? 'salve' : 'stew';
+      const salve = item === 'salve';
+      const name = salve ? '旅行藥膏' : '雲岸魚湯';
+      if (!life?.stock?.[item]) return { notice: `背包裡沒有${name}。` };
+      if (health === full) return { notice: `生命值已滿，${salve ? '藥膏' : name}還留在背包。` };
+      const healed = Math.min(full - health, salve ? salveHealing : stewHealing);
       health += healed;
-      life = { ...life, stock: { ...life.stock, salve: life.stock.salve - 1 } };
-      detail = `你抹上旅行藥膏，回復 ${healed} 點生命。`;
+      life = { ...life, stock: { ...life.stock, [item]: life.stock[item] - 1 } };
+      detail = `你${salve ? '抹上' : '喝了'}${name}，回復 ${healed} 點生命。`;
       break;
     }
     case 'heart-bread': {
@@ -554,6 +559,7 @@ export function advanceRedHeart(profile, action, day, tariff = prices, random = 
     case 'heart-mirror-right':
     case 'heart-bread':
     case 'heart-salve':
+    case 'heart-stew':
     case 'heart-assist-0':
     case 'heart-assist-1':
     case 'heart-assist-2':

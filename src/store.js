@@ -1,6 +1,6 @@
 import { DatabaseSync } from 'node:sqlite';
 import { advance, gameDay } from './first-night.js';
-import { advanceLife } from './life.js';
+import { advanceLife, advancedLifeAction } from './life.js';
 import { fishingLocationAction } from './fishing.js';
 import { buyEventSupplies, eventShopPurchase, isMarketSale, marketQuote, tariffFor } from './market.js';
 import { advanceRedHeart } from './red-heart.js';
@@ -56,6 +56,7 @@ function advanceGame({ profile, day, quote, tariff }, action, value, random, boa
   if (fishingLocationAction.test(action) && value !== day) {
     return { notice: '釣況已換日，請確認今天可以使用的釣點。' };
   }
+  if (advancedLifeAction.test(action) && value !== day) return { notice: '生活卡已換日，請確認今天的作業。' };
   if (action.startsWith('heart-')) return advanceRedHeart(profile, action, day, tariff, random);
   if (action.startsWith('life-')) return advanceLife(profile, action, day, quote);
   if (action.startsWith('case-')) return advanceCase(profile, action, day, tariff, value);
@@ -112,10 +113,10 @@ export function openGame(filename, now = Date.now, random = Math.random) {
   // and a replay cannot advance tomorrow's price tier a second time.
   const priorActivities = db.prepare(`
     SELECT count(*) AS total FROM receipts
-    WHERE player = ? AND day < ? AND action IN (
+    WHERE player = ? AND day < ? AND (action IN (
       'enter', 'heart-enter', 'heart-enter-club', 'heart-enter-spade', 'heart-enter-diamond',
-      'life-gather', 'life-fish', 'life-craft'
-    )
+      'life-gather', 'life-fish', 'life-craft', 'life-vein', 'life-season', 'life-stew', 'life-billet'
+    ) OR (action LIKE 'life-fish-%' AND action <> 'life-fish-return-float'))
   `);
   const historicalBattles = db.prepare(`
     SELECT action, day, label FROM receipts WHERE player = ? AND (

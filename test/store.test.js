@@ -55,6 +55,28 @@ test('the five fishing spots can fill all 25 entries while using the ordinary st
   assert.match(fishingScene(profile, day(), 3).lines[0], /25\/25/);
 });
 
+test('advanced gathering and spot fishing count toward the next game day tariff only once', t => {
+  let now = Date.parse('2026-12-25T12:00:00+08:00');
+  const game = openGame(':memory:', () => now);
+  t.after(() => game.close());
+  finishTutorial(game);
+  const read = () => game.read(player);
+  const apply = action => game.apply(player, read().version, action, read().day);
+  for (let day = 0; day < 22; day++, now += 86_400_000) {
+    for (let i = 0; i < 3; i++) assert.ok(apply('life-gather').receipt);
+  }
+  assert.equal(read().tariff.min, 0);
+  const pending = read();
+  const caught = apply('life-fish-shore');
+  assert.ok(caught.receipt);
+  assert.equal(game.apply(player, pending.version, 'life-fish-shore', pending.day).receipt.id, caught.receipt.id);
+  assert.ok(apply('life-vein').receipt);
+  assert.ok(apply('life-season').receipt);
+  assert.equal(read().tariff.min, 0);
+  now += 86_400_000;
+  assert.equal(read().tariff.min, 70);
+});
+
 test('a fishing note can add a free annotation after the direct theatre settlement', t => {
   let now = Date.parse('2026-12-25T12:00:00+08:00');
   const game = openGame(':memory:', () => now);
