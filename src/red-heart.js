@@ -166,6 +166,8 @@ export function combatTurn(expedition, profile) {
   const strikeDue = round === 1 && !tethered;
   const damage = strikeDue ? strikeDamage : 0;
   const guarded = strikeDue ? strikeGuarded : 0;
+  const canFocus = guarded > 0 && incomingCondition && !incomingCondition.warded && incomingCondition.turns > 0 &&
+    (incomingCondition.kind === 'fear' || incomingCondition.kind === 'curse') && incomingCondition.score >= 16 && !expedition.focusUsed;
   const canEvade = damage > 0 && agility >= 16 && !expedition.evaded;
   const luck = readAttribute('luck');
   const criticalBonus = round === 2 && luck >= 16 && !expedition.criticalUsed ? 2 : 0;
@@ -193,7 +195,7 @@ export function combatTurn(expedition, profile) {
   ][round];
   return { enemy, attack, damage, guarded, intent, canInterrupt, canBreakFormation, formation, formationBroken,
     shielded, tide, canTether, tethered, mirrorSide, exposesSeal, reflectsAttack, strikeName: strike.name, strikeDue, boss,
-    control, curseBonus, criticalBonus, luck, spellDamage, canEvade, agility, vitality, defenseBonus, incomingCondition, playerCondition: playerCondition && {
+    control, curseBonus, criticalBonus, luck, spellDamage, canEvade, canFocus, agility, vitality, defenseBonus, incomingCondition, playerCondition: playerCondition && {
       ...playerConditions[playerCondition.kind], ...playerCondition
     } };
 }
@@ -268,7 +270,8 @@ function fight(profile, expedition, action, day) {
   const breakingFormation = action === 'heart-break-formation';
   const rigging = action === 'heart-rig-tether';
   const countering = action === 'heart-guard-counter';
-  const defending = action === 'heart-defend' || countering;
+  const focusing = action === 'heart-focus';
+  const defending = action === 'heart-defend' || countering || focusing;
   const evading = action === 'heart-evade';
   const casting = action === 'heart-spell';
   const critical = action === 'heart-attack' ? turn.criticalBonus : 0;
@@ -276,6 +279,7 @@ function fight(profile, expedition, action, day) {
   const mirrorTarget = action.startsWith('heart-mirror-') ? action.slice('heart-mirror-'.length) : undefined;
   if ((rigging || countering) && availableProfessionResponse(profile, expedition, turn)?.action !== action) return null;
   if (evading && !turn.canEvade) return { notice: '敏捷達 16 且敵方即將出招時，每趟可閃避一次。' };
+  if (focusing && !turn.canFocus) return { notice: '意志達 16 且守衛即將施加恐懼或詛咒時，每趟可集中精神一次。' };
   if (casting && turn.spellDamage === undefined) return { notice: '智力達 16 且敵人已現身時，每趟可用一次符文術。' };
   if (interrupting && !turn.canInterrupt) return { notice: '這回合沒有可以打斷的蓄力，請看守衛意圖。' };
   if (breakingFormation && !turn.canBreakFormation) return { notice: '這回合沒有破陣時機，請看守衛意圖。' };
@@ -322,6 +326,9 @@ function fight(profile, expedition, action, day) {
       break;
     case 'heart-defend':
       detail = '你護住要害。';
+      break;
+    case 'heart-focus':
+      detail = `你護住要害，集中精神抵住${turn.incomingCondition.name}。`;
       break;
     case 'heart-evade':
       detail = '你側身讓出一步。';
@@ -450,7 +457,7 @@ function fight(profile, expedition, action, day) {
     else detail += `${name}已解除。`;
   }
   const incomingCondition = enemyTurn.incomingCondition;
-  if (health && damage > 0 && incomingCondition && !incomingCondition.warded) {
+  if (health && damage > 0 && incomingCondition && !incomingCondition.warded && !focusing) {
     const { kind, name, turns, attribute } = incomingCondition;
     if (turns > 0) {
       playerCondition = { kind, turns };
@@ -462,6 +469,7 @@ function fight(profile, expedition, action, day) {
     ...(interrupting && { interrupted: true }),
     ...(breakingFormation && { formationBroken: true }),
     ...(evading && enemyHealth && { evaded: true }),
+    ...(focusing && { focusUsed: true }),
     ...(critical && { criticalUsed: true }),
     ...(casting && { spellUsed: true }),
     ...((rigging || countering) && { professionResponse: action }),
@@ -565,6 +573,7 @@ export function advanceRedHeart(profile, action, day, tariff = prices, random = 
     }
     case 'heart-pry':
     case 'heart-lockwork':
+    case 'heart-sneak':
     case 'heart-intimidate':
     case 'heart-inspect':
     case 'heart-decode': {
@@ -589,6 +598,7 @@ export function advanceRedHeart(profile, action, day, tariff = prices, random = 
     case 'heart-attack':
     case 'heart-spell':
     case 'heart-defend':
+    case 'heart-focus':
     case 'heart-evade':
     case 'heart-interrupt':
     case 'heart-break-formation':

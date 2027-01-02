@@ -14,6 +14,8 @@ const attributeClues = {
     finding: '東牆舊窗框的釘孔都朝廊內。東邊的證人隔著木板看不見人，先向西邊問腳步聲。' },
   換崗廊: { action: 'heart-lockwork', attribute: 'agility', label: '【敏捷】輕解值星表的鎖扣',
     finding: '值星表內頁刻著左肩羽記。鏡裡看起來相反，該跟右肩別羽的倒影走。' },
+  無聲舞池: { action: 'heart-sneak', attribute: 'agility', label: '【敏捷】貼著舞池邊緣潛行',
+    finding: '你踩著留聲筒的聲音往前。第二聲落下後，門縫在寂靜裡慢慢打開。' },
   無字藏書閣: { action: 'heart-decode', attribute: 'intellect', label: '【智力】讀懂架號暗記',
     finding: '架號用書脊線的顏色編排。留下藍線的架格與這本書的暗記相符。' },
   蝶標室: { action: 'heart-decode', attribute: 'intellect', label: '【智力】解讀門上的刻度',

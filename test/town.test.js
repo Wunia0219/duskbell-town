@@ -2237,6 +2237,7 @@ for (const [court, stat, action, label, finding, bypass, act = 1] of [
   ['heart', 'strength', 'heart-pry', '【力量】撬開檢修蓋', '卡榫每響三聲才鬆一次', '等第三聲喀噠'],
   ['diamond', 'intellect', 'heart-decode', '【智力】讀懂架號暗記', '留下藍線的架格', '把書放進藍線那格'],
   ['spade', 'agility', 'heart-lockwork', '【敏捷】輕解值星表的鎖扣', '值星表內頁刻著左肩羽記', '跟鏡中右肩別羽的人走', 2],
+  ['spade', 'agility', 'heart-sneak', '【敏捷】貼著舞池邊緣潛行', '門縫在寂靜裡慢慢打開', '踏兩步，停一拍', 6],
   ['spade', 'strength', 'heart-intimidate', '【力量】托住落閘，請守衛指路', '騎士把手從劍柄上移開', '在碟裡放塊餅乾'],
   ['spade', 'sense', 'heart-inspect', '【感知】查驗東牆的視線', '隔著木板看不見人', '敲西邊的傳聲孔', 4],
   ['club', 'sense', 'heart-inspect', '【感知】察看閘門水痕', '讓潮水繞過浮村', '開宮城的引水閘', 6]
@@ -2512,6 +2513,7 @@ for (const [court, kind, name, attribute, stat, strike, guarded, warningRound, f
     const ready = '42';
     const partial = '43';
     const immune = '44';
+    const focused = '45';
     const read = (player = ready) => game.read(player);
     const apply = (action, player) => game.apply(player, read(player).version, action);
     const interact = (event = input, player = ready) => respond({ ...event, user: { id: player } }, app, scope, game);
@@ -2523,7 +2525,9 @@ for (const [court, kind, name, attribute, stat, strike, guarded, warningRound, f
     const receipt = card => card.content.match(/收據 #\d+/)?.[0];
 
     const old = new Map();
-    for (const [player, allocation] of [[ready, 0], [partial, 6], [immune, 12]]) {
+    const allocations = [[ready, 0], [partial, 6], [immune, 12]];
+    if (attribute === 'will') allocations.push([focused, 6]);
+    for (const [player, allocation] of allocations) {
       completeTutorial(game, player);
       for (const action of [`heart-enter-${court}`, 'heart-fight']) assert.ok(apply(action, player).receipt);
       const { profile } = read(player);
@@ -2554,7 +2558,12 @@ for (const [court, kind, name, attribute, stat, strike, guarded, warningRound, f
       const preview = await interact(input, player);
       assert.match(preview.content, new RegExp(`${strike} · ${name}.*扣到生命.*原持續 2 回合`));
       assert.match(preview.content, new RegExp(`${stat} ${score} 可抵消 ${2 - turns} 回合`));
+      assert.doesNotMatch(preview.content, /並阻止這次/);
       const warned = await interact(click(preview, '防禦'), player);
+      if (attribute !== 'will' || score !== 16) {
+        assert.equal(apply('heart-focus', player).receipt, undefined);
+        assert.doesNotMatch(warned.content, /並阻止這次/);
+      }
       const defended = click(warned, '防禦');
       const resolved = await interact(defended, player);
       assert.equal(read(player).profile.expedition.health, 12 - guarded + (attribute === 'vitality' ? (score - 10) / 6 : 0));
@@ -2566,6 +2575,25 @@ for (const [court, kind, name, attribute, stat, strike, guarded, warningRound, f
         seal = defended;
       }
     }
+    let focusEvent;
+    let focusedReceipt;
+    if (attribute === 'will') {
+      const preview = await interact(input, focused);
+      const warning = await interact(click(preview, '防禦'), focused);
+      assert.match(warning.content, new RegExp(`意志 16 可按防禦承傷，並阻止這次${name}`));
+      focusEvent = click(warning, '集中精神防禦');
+      const response = await interact(focusEvent, focused);
+      focusedReceipt = receipt(response);
+      assert.ok(focusedReceipt);
+      assert.match(response.content, new RegExp(`集中精神抵住${name}`));
+      const { profile, day } = read(focused);
+      const { expedition } = profile;
+      assert.equal(expedition.focusUsed, true);
+      assert.equal(expedition.health, 12 - guarded);
+      assert.equal(expedition.playerCondition, undefined);
+      const nextWarning = { ...profile, expedition: { ...expedition, round: warningRound + 1 } };
+      assert.equal(advanceRedHeart(nextWarning, 'heart-focus', day).profile, undefined);
+    }
     game.close();
     now++;
     game = resume();
@@ -2574,6 +2602,11 @@ for (const [court, kind, name, attribute, stat, strike, guarded, warningRound, f
     assert.ok(receipt(applied));
     assert.equal(receipt(await interact(seal)), receipt(applied));
     assert.deepEqual(read(), pending);
+    if (focusEvent) {
+      const alreadyFocused = read(focused);
+      assert.equal(receipt(await interact(focusEvent, focused)), focusedReceipt);
+      assert.deepEqual(read(focused), alreadyFocused);
+    }
 
     const resumedCard = await interact();
     if (kind === 'fear') {

@@ -242,6 +242,10 @@ function expeditionScene(profile, day, page, tariff) {
         actions.push(['heart-evade', '側身閃避']);
         lines.push(`敏捷 ${turn.agility} 可閃避這次招式，每趟一次。`);
       }
+      if (turn.canFocus) {
+        actions.push(['heart-focus', '集中精神防禦']);
+        lines.push(`意志 ${turn.incomingCondition.score} 可按防禦承傷，並阻止這次${turn.incomingCondition.name}。每趟一次。`);
+      }
       if (turn.spellDamage !== undefined) {
         actions.push(['heart-spell', '符文術']);
         const target = turn.reflectsAttack ? '鏡面會把傷害反射給你' : '對敵人造成';
