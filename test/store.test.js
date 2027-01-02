@@ -7,7 +7,8 @@ import { pathToFileURL } from 'node:url';
 import assert from 'node:assert/strict';
 import { advance, cottagePrice, gameDay, tripsUsed, residence } from '../src/first-night.js';
 import { courtProgress } from '../src/courts.js';
-import { lifeState } from '../src/life.js';
+import { advanceLife, lifeState } from '../src/life.js';
+import { fishingScene, fishingWeather } from '../src/fishing.js';
 import { marketQuote, tariffFor } from '../src/market.js';
 import { combatTurn } from '../src/red-heart.js';
 import { character, outfittingStatus, xpForLevel } from '../src/character.js';
@@ -33,6 +34,26 @@ function finishTutorial(game, id = player) {
   state = game.apply(id, state.version, 'clear');
   return game.apply(id, state.version, 'report');
 }
+
+test('the five fishing spots can fill all 25 entries while using the ordinary stock and mastery rules', () => {
+  let profile = { stage: 'complete', experience: 0, life: { stock: { fish: 9 }, mastery: { fish: 500 } } };
+  let now = Date.parse('2026-12-24');
+  const day = () => new Date(now).toISOString().slice(0, 10);
+  for (const [spot, weather] of [
+    ['shore', null], ['reeds', '細雨'], ['mist', '河霧'], ['quay', '晴天'], ['falls', '倒懸潮']
+  ]) {
+    for (let i = 0; i < 5; i++) {
+      while (weather && fishingWeather(day()) !== weather) now += 86_400_000;
+      profile = advanceLife(profile, `life-fish-${spot}`, day()).profile;
+      now += 86_400_000;
+    }
+  }
+  assert.equal(Object.keys(profile.fishing.counts).length, 25);
+  assert.ok(Object.values(profile.fishing.counts).every(count => count === 1));
+  assert.equal(profile.life.stock.fish, 34);
+  assert.equal(profile.life.mastery.fish, 1125);
+  assert.match(fishingScene(profile, day(), 3).lines[0], /25\/25/);
+});
 
 test('a fishing note can add a free annotation after the direct theatre settlement', t => {
   let now = Date.parse('2026-12-25T12:00:00+08:00');

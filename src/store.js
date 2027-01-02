@@ -1,6 +1,7 @@
 import { DatabaseSync } from 'node:sqlite';
 import { advance, gameDay } from './first-night.js';
 import { advanceLife } from './life.js';
+import { fishingLocationAction } from './fishing.js';
 import { buyEventSupplies, eventShopPurchase, isMarketSale, marketQuote, tariffFor } from './market.js';
 import { advanceRedHeart } from './red-heart.js';
 import { advanceStory } from './courts.js';
@@ -51,6 +52,9 @@ function advanceGame({ profile, day, quote, tariff }, action, value, random, boa
   }
   if (action.startsWith('heart-enter') && value !== day && (value !== undefined || tariff.min > 0)) {
     return { notice: '今天的入陵費已更新，請重新確認後再出發。' };
+  }
+  if (fishingLocationAction.test(action) && value !== day) {
+    return { notice: '釣況已換日，請確認今天可以使用的釣點。' };
   }
   if (action.startsWith('heart-')) return advanceRedHeart(profile, action, day, tariff, random);
   if (action.startsWith('life-')) return advanceLife(profile, action, day, quote);

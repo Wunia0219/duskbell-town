@@ -6,6 +6,7 @@ import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { Collection, ComponentType as Type, ContainerBuilder, MessageFlags, Routes } from 'discord.js';
 import { openGame } from '../src/store.js';
+import { fishingWeather } from '../src/fishing.js';
 import { courts, courtProgress } from '../src/courts.js';
 import { alternateEndings, branches } from '../src/alternate-endings.js';
 import { discoveries } from '../src/investigation.js';
@@ -2536,6 +2537,62 @@ test('an old boss trip can preview, decline or choose a supported mirror duel an
   await interact({ ...button, isButton: () => false, isStringSelectMenu: () => true,
     customId: select.custom_id, values: ['mirror-heart'] });
   assert.equal(read().profile.title, '紅心鏡戰首勝');
+});
+
+test('a fog catch from an old fishing save records and returns the lost float only once', async t => {
+  const directory = mkdtempSync(join(tmpdir(), 'duskbell-fishing-float-'));
+  const file = join(directory, 'test.sqlite');
+  let now = Date.parse('2026-12-26T12:00:00+08:00');
+  let game = openGame(file, () => now);
+  t.after(() => {
+    game.close();
+    rmSync(directory, { recursive: true });
+  });
+  completeTutorial(game);
+  const read = () => game.read('42');
+  while (fishingWeather(read().day) !== '河霧') now += 86_400_000;
+  assert.match(game.apply('42', read().version, 'life-fish-mist', read().day).notice, /需要釣魚熟練度 200/);
+  const { profile } = read();
+  profile.life = { stock: { fish: 3 }, mastery: { fish: 200 } };
+  game.close();
+  const db = new DatabaseSync(file);
+  db.prepare('UPDATE saves SET profile = ? WHERE player = ?').run(JSON.stringify(profile), '42');
+  db.close();
+  game = openGame(file, () => now);
+
+  const interact = event => respond(event, app, scope, game);
+  const control = (card, label) => card.components.flatMap(row => row.components).find(item => item.label?.startsWith(label));
+  const click = (card, label) => {
+    const item = control(card, label);
+    assert.ok(item, label);
+    return { ...button, customId: item.custom_id };
+  };
+  const press = (card, label) => interact(click(card, label));
+  const life = await press(await interact(input), '生活');
+  let card = await press(life, '魚種圖鑑');
+  assert.match(card.content, /0\/25[\s\S]*今日釣況　河霧/);
+  assert.equal(control(card, '到雨中蘆灣釣魚'), undefined);
+  card = await press(card, '到霧中舊碼頭釣魚');
+  card = await press(card, '到霧中舊碼頭釣魚');
+  const third = click(card, '到霧中舊碼頭釣魚');
+  card = await interact(third);
+  assert.match(card.content, /3\/25[\s\S]*撈起船夫的紅線浮標/);
+  assert.equal(read().profile.life.stock.fish, 6);
+  const returnFloat = click(card, '交還紅線浮標');
+  const returned = await interact(returnFloat);
+  assert.match(returned.content, /紅線浮標已在 .* 交還船夫/);
+  const settled = read();
+  assert.equal(settled.profile.life.used, 3);
+  assert.equal(settled.profile.balance, profile.balance);
+  game.close();
+  now += 86_400_000;
+  game = openGame(file, () => now);
+  const next = read();
+  for (const event of [third, returnFloat]) assert.match((await interact(event)).content, /已處理/);
+  assert.deepEqual(read(), next);
+  assert.match(game.apply('42', next.version, 'life-fish-mist', settled.day).notice, /釣況已換日/);
+  assert.equal(game.apply('42', next.version, 'life-fish-mist', next.day).receipt, undefined);
+  assert.deepEqual(read(), next);
 });
 
 test('unsettled commissions can be withdrawn after 05:00 while preserving clues and the original cargo risk', async t => {

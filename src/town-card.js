@@ -3,6 +3,7 @@ import {
   activeExpedition, avatars, clues, dailyTrips, masks, origins, prices, residence, tripsUsed
 } from './first-night.js';
 import { dailyLifeActions, lifeJobs, lifeProducts, lifeState, masteryLimit } from './life.js';
+import { fishingLocationAction, fishingScene } from './fishing.js';
 import { eventShop, eventShopPages, eventShopPurchase, isMarketSale, openEventShops } from './market.js';
 import { exchangeScene } from './exchange.js';
 import { newsScene } from './gazette.js';
@@ -349,7 +350,8 @@ function journal(profile, page) {
 }
 
 export function actionUsesDay(action) {
-  return isMarketSale(action) || eventShopPurchase.test(action) || isPetTalk(action) || action === confirmBlackMarket || action === confirmPurseTheft ||
+  return isMarketSale(action) || eventShopPurchase.test(action) || fishingLocationAction.test(action) ||
+    isPetTalk(action) || action === confirmBlackMarket || action === confirmPurseTheft ||
     action === confirmSealVerdict || action === confirmHoneyDisguise || action === confirmHoneyVerdict ||
     cargoActionUsesDay(action) || ticketOrderActionUsesDay(action) || guildLedgerActionUsesDay(action) ||
     propRoomActionUsesDay(action) || lanternReportActionUsesDay(action) ||
@@ -608,8 +610,13 @@ export function renderCard(player, state, page = 'home', history = [], preview) 
         ...button(`life-${id}`, job.label), disabled: Boolean(job.input && !life.stock[job.input])
       }))));
     }
-    components.push(row(button('notes', '生活手記'), secondary('gazette', '本週傳聞'),
+    components.push(row(button('notes', '生活手記'), secondary('fishing', '魚種圖鑑'), secondary('gazette', '本週傳聞'),
       secondary('market', '去市集'), secondary('home', '回到城鎮')));
+  } else if (page === 'fishing' && inTown) {
+    const scene = fishingScene(profile, day, dailyLifeActions - lifeState(profile, day).used);
+    lines.push(...scene.lines);
+    if (scene.actions.length) components.push(row(...scene.actions.map(([action, label]) => button(action, label))));
+    components.push(row(secondary('life', '回到生活'), secondary('notes', '生活手記')));
   } else if (page === 'produce' && inTown) {
     const { stock } = lifeState(profile, day);
     lines.push('### 啵啵收購生活產物', '-# 台灣時間每日 05:00 更新');

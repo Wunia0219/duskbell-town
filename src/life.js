@@ -1,5 +1,6 @@
 import { activeExpedition, change } from './first-night.js';
 import { experienceGain } from './progression.js';
+import { fishingLocationAction, recordCatch, returnFishingFloat } from './fishing.js';
 
 export const dailyLifeActions = 3;
 export const masteryLimit = 10000;
@@ -22,13 +23,15 @@ export function lifeState(profile, day) {
     stock: saved?.stock ?? {}, mastery: saved?.mastery ?? {} };
 }
 
-function work(profile, life, jobId) {
+function work(profile, life, jobId, fishingSpot = 'shore') {
   if (!Object.hasOwn(lifeJobs, jobId)) return null;
   if (life.used >= dailyLifeActions) return { notice: '今日三次生活額度已用完。台灣時間 05:00 補滿三次。' };
   const job = lifeJobs[jobId];
   if (job.input && !life.stock[job.input]) {
     return { notice: `製作缺少 1 ${lifeProducts[job.input].unit}${lifeProducts[job.input].name}，這次未扣額度。` };
   }
+  const fishing = jobId === 'fish' ? recordCatch(profile, life.day, fishingSpot, life.mastery.fish ?? 0) : undefined;
+  if (jobId === 'fish' && !fishing?.journal) return fishing;
 
   const stock = { ...life.stock, [job.output]: (life.stock[job.output] ?? 0) + 1 };
   if (job.input) stock[job.input] -= 1;
@@ -37,14 +40,22 @@ function work(profile, life, jobId) {
   const next = { ...life, stock, used: life.used + 1, mastery: { ...life.mastery, [jobId]: mastery } };
   const item = lifeProducts[job.output];
   const gain = mastery - previousMastery;
-  const label = `${job.name}完成，取得 1 ${item.unit}${item.name}${gain ? `，熟練 +${gain}` : ''}`;
-  return change({ ...profile, life: next, experience: profile.experience + experienceGain(profile, life.day, 15) }, label);
+  const label = `${job.name}完成，取得 1 ${item.unit}${item.name}${gain ? `，熟練 +${gain}` : ''}${fishing ? `　${fishing.note}` : ''}`;
+  return change({ ...profile, life: next, ...(fishing && { fishing: fishing.journal }),
+    experience: profile.experience + experienceGain(profile, life.day, 15) }, label);
 }
 
 export function advanceLife(profile, action, day, quote) {
   if (profile?.stage !== 'complete') return null;
   if (activeExpedition(profile)) return { notice: '結束目前的王陵探索後才能進行生活作業或出售產物。' };
+  if (action === returnFishingFloat) {
+    const float = profile.fishing?.float;
+    if (!float || float.returnedDay) return null;
+    return change({ ...profile, fishing: { ...profile.fishing, float: { ...float, returnedDay: day } } }, '將紅線浮標交還船夫');
+  }
   const life = lifeState(profile, day);
+  const fishingSpot = fishingLocationAction.exec(action)?.[1];
+  if (fishingSpot) return work(profile, life, 'fish', fishingSpot);
   if (!action.startsWith('life-sell-')) return work(profile, life, action.slice('life-'.length));
 
   const sale = /^life-sell-([a-z]+)-(one|all)$/.exec(action);

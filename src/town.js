@@ -88,6 +88,7 @@ pages.add('forge');
 pages.add('shop-ferry');
 pages.add('shop-blue');
 pages.add('share');
+pages.add('fishing');
 for (const key of Object.keys(encounters)) pages.add(`chronicle-${key}`);
 for (const key of Object.keys(districts)) pages.add(`street-${key}`);
 for (const key of Object.keys(chapters)) pages.add(`marks-${key}`);
@@ -334,6 +335,7 @@ export async function respond(interaction, appId, { guildId, channelId }, game) 
   if (eventOrder) page = `shop-${eventOrder[1]}`;
   if (action.startsWith('heart-enter') && !result.receipt) page = action === 'heart-enter' ? 'red-heart' : action.replace('heart-enter-', 'visit-');
   if (action.startsWith('life-')) page = action.startsWith('life-sell-') ? 'produce' : 'life';
+  if (action.startsWith('life-fish-')) page = 'fishing';
   if (action.startsWith('house-')) page = 'housing';
   if (action.startsWith('case-')) page = 'residents';
   if (action.startsWith('case-inquiry-') || action === recoverSeal) page = 'seal-inquiry';
