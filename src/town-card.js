@@ -242,6 +242,11 @@ function expeditionScene(profile, day, page, tariff) {
         actions.push(['heart-evade', '側身閃避']);
         lines.push(`敏捷 ${turn.agility} 可閃避這次招式，每趟一次。`);
       }
+      if (turn.spellDamage !== undefined) {
+        actions.push(['heart-spell', '符文術']);
+        const target = turn.reflectsAttack ? '鏡面會把傷害反射給你' : '對敵人造成';
+        lines.push(`符文術${target} ${turn.spellDamage} 點傷害，每趟一次。`);
+      }
       if (canInterrupt) actions.push(['heart-interrupt', '打斷蓄力']);
       if (canBreakFormation) actions.push(['heart-break-formation', '破陣']);
       if (canTether) actions.push(['heart-tether', '繫上纜繩']);
@@ -858,6 +863,7 @@ export function renderCard(player, state, page = 'home', history = [], preview) 
       components.push(...options.map(item => row(item)));
     } else if (run?.phase === 'fight') {
       const supplies = adventure.supplies.map(([action, label]) => button(action, label));
+      if (options.length > 5) components.push(row(...options.splice(0, 5)));
       components.push(row(...options));
       if (supplies.length > 2) components.push(row(...supplies.splice(0, 2)));
       components.push(...supplies.map(item => row(item)));

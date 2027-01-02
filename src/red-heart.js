@@ -169,6 +169,9 @@ export function combatTurn(expedition, profile) {
   const canEvade = damage > 0 && agility >= 16 && !expedition.evaded;
   const luck = readAttribute('luck');
   const criticalBonus = round === 2 && luck >= 16 && !expedition.criticalUsed ? 2 : 0;
+  const intellect = readAttribute('intellect');
+  const spellDamage = intellect >= 16 && !mirrorSide && !expedition.spellUsed ?
+    Math.max(0, Math.min(6, 2 + Math.floor((intellect - 10) / 4)) + curseBonus - cursePenalty) : undefined;
   let impact = `${strike.name}將造成 ${strikeDamage} 點傷害，防禦可降至 ${strikeGuarded} 點。`;
   if (control?.mode === 'delay') impact = `${strike.name}會因減速延後一回合。`;
   if (control?.mode === 'miss') impact = `${strike.name}會因致盲落空。`;
@@ -190,7 +193,7 @@ export function combatTurn(expedition, profile) {
   ][round];
   return { enemy, attack, damage, guarded, intent, canInterrupt, canBreakFormation, formation, formationBroken,
     shielded, tide, canTether, tethered, mirrorSide, exposesSeal, reflectsAttack, strikeName: strike.name, strikeDue, boss,
-    control, curseBonus, criticalBonus, luck, canEvade, agility, vitality, defenseBonus, incomingCondition, playerCondition: playerCondition && {
+    control, curseBonus, criticalBonus, luck, spellDamage, canEvade, agility, vitality, defenseBonus, incomingCondition, playerCondition: playerCondition && {
       ...playerConditions[playerCondition.kind], ...playerCondition
     } };
 }
@@ -267,11 +270,13 @@ function fight(profile, expedition, action, day) {
   const countering = action === 'heart-guard-counter';
   const defending = action === 'heart-defend' || countering;
   const evading = action === 'heart-evade';
+  const casting = action === 'heart-spell';
   const critical = action === 'heart-attack' ? turn.criticalBonus : 0;
   const tethering = action === 'heart-tether' || rigging;
   const mirrorTarget = action.startsWith('heart-mirror-') ? action.slice('heart-mirror-'.length) : undefined;
   if ((rigging || countering) && availableProfessionResponse(profile, expedition, turn)?.action !== action) return null;
   if (evading && !turn.canEvade) return { notice: '敏捷達 16 且敵方即將出招時，每趟可閃避一次。' };
+  if (casting && turn.spellDamage === undefined) return { notice: '智力達 16 且敵人已現身時，每趟可用一次符文術。' };
   if (interrupting && !turn.canInterrupt) return { notice: '這回合沒有可以打斷的蓄力，請看守衛意圖。' };
   if (breakingFormation && !turn.canBreakFormation) return { notice: '這回合沒有破陣時機，請看守衛意圖。' };
   if (tethering && !turn.canTether) return { notice: '等倒懸回流的預警出現時再繫纜繩。' };
@@ -303,6 +308,10 @@ function fight(profile, expedition, action, day) {
       hit = turn.attack + critical;
       detail = turn.reflectsAttack ? '你的攻擊打在鏡面上。' : `你打中${enemy.name}，造成 ${hit} 點傷害。`;
       if (critical) detail += `抓住破綻暴擊，傷害增加 ${critical} 點。`;
+      break;
+    case 'heart-spell':
+      hit = turn.spellDamage;
+      detail = turn.reflectsAttack ? '符文術打在鏡面上。' : `你使出符文術，對${enemy.name}造成 ${hit} 點傷害。`;
       break;
     case 'heart-mirror-left':
     case 'heart-mirror-right':
@@ -454,6 +463,7 @@ function fight(profile, expedition, action, day) {
     ...(breakingFormation && { formationBroken: true }),
     ...(evading && enemyHealth && { evaded: true }),
     ...(critical && { criticalUsed: true }),
+    ...(casting && { spellUsed: true }),
     ...((rigging || countering) && { professionResponse: action }),
     health, enemyHealth, round: expedition.round + 1, detail } };
   if (control && !spentControl && enemyHealth) next.expedition.control = control;
@@ -575,6 +585,7 @@ export function advanceRedHeart(profile, action, day, tariff = prices, random = 
       if (expedition.phase !== 'investigate' || !expedition.observed) return null;
       return { notice: `${discoveries[room.room].retry}\n-# 看看通行線索，還可以再試一次。` };
     case 'heart-attack':
+    case 'heart-spell':
     case 'heart-defend':
     case 'heart-evade':
     case 'heart-interrupt':

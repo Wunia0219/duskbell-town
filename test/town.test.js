@@ -2359,6 +2359,71 @@ test('a legacy fight previews its first luck critical and does not grant a secon
   assert.equal(read().profile.expedition.enemyHealth, 2);
 });
 
+test('legacy fights preview the intellect spell once and keep the diamond mirror rules', async t => {
+  const directory = mkdtempSync(join(tmpdir(), 'duskbell-rune-spell-'));
+  const file = join(directory, 'test.sqlite');
+  let now = Date.parse('2026-12-27T04:59:59.999+08:00');
+  let game = openGame(file, () => now, () => 0.5);
+  t.after(() => {
+    game.close();
+    rmSync(directory, { recursive: true });
+  });
+  const read = (player = '42') => game.read(player);
+  const interact = (event = input, player = '42') => respond({ ...event, user: { id: player } }, app, scope, game);
+  const old = new Map();
+  for (const [player, intellect] of [['42', 6], ['43', 5]]) {
+    completeTutorial(game, player);
+    for (const action of ['heart-enter', 'heart-fight']) assert.ok(game.apply(player, read(player).version, action).receipt);
+    const { profile } = read(player);
+    profile.attributes = { intellect };
+    delete profile.expedition.battle;
+    delete profile.expedition.bonuses.intellect;
+    Object.assign(profile.expedition, { round: 0, enemyHealth: 14 });
+    old.set(player, profile);
+  }
+  game.close();
+  const db = new DatabaseSync(file);
+  const save = db.prepare('UPDATE saves SET profile = ? WHERE player = ?');
+  for (const [player, profile] of old) save.run(JSON.stringify(profile), player);
+  db.close();
+  const resume = () => openGame(file, () => now, () => assert.fail('a resumed fight must not draw again'));
+  game = resume();
+
+  const novice = await interact(input, '43');
+  assert.doesNotMatch(novice.content, /符文術/);
+  assert.equal(game.apply('43', read('43').version, 'heart-spell').receipt, undefined);
+  const card = await interact();
+  assert.match(card.content, /符文術對敵人造成 3 點傷害，每趟一次/);
+  const spell = card.components.flatMap(row => row.components).find(item => item.label === '符文術');
+  assert.ok(spell);
+  const cast = { ...button, customId: spell.custom_id };
+  assert.match((await interact(cast)).content, /使出符文術.*造成 3 點傷害/);
+  assert.equal(read().profile.expedition.enemyHealth, 11);
+  assert.equal(read().profile.expedition.spellUsed, true);
+  game.close();
+  now++;
+  game = resume();
+  const settled = read();
+  assert.match((await interact(cast)).content, /已處理/);
+  assert.deepEqual(read(), settled);
+  const updated = await interact();
+  assert.ok(!updated.components.flatMap(row => row.components).some(item => item.label === '符文術'));
+
+  const player = old.get('42');
+  const battle = drawCourtBattle('diamond', () => 0.9);
+  battle.wave = battle.waves.length - 1;
+  const mirrors = { ...player.expedition, battle, court: 'diamond', health: 20, round: 0 };
+  assert.ok(combatTurn(mirrors, player).mirrorSide);
+  assert.equal(combatTurn(mirrors, player).spellDamage, undefined);
+  const reflection = { ...mirrors, round: 1 };
+  const turn = combatTurn(reflection, player);
+  assert.equal(turn.reflectsAttack, true);
+  const result = advanceRedHeart({ ...player, expedition: reflection }, 'heart-spell', settled.day).profile.expedition;
+  assert.match(result.detail, /符文術打在鏡面上/);
+  assert.equal(result.enemyHealth, reflection.enemyHealth);
+  assert.equal(result.health, reflection.health - turn.damage - turn.spellDamage);
+});
+
 test('a legacy fight previews vitality defense and keeps one agility dodge across 05:00', async t => {
   const directory = mkdtempSync(join(tmpdir(), 'duskbell-traveler-defense-'));
   const file = join(directory, 'test.sqlite');

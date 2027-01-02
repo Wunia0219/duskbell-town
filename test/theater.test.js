@@ -1,4 +1,8 @@
 import assert from 'node:assert/strict';
+import { mkdtempSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { DatabaseSync } from 'node:sqlite';
 import { test } from 'node:test';
 import { plays } from '../src/playbill.js';
 import { advanceTheater, program, theaterScene } from '../src/theater.js';
@@ -39,6 +43,58 @@ test('twelve Fridays announce independent Saturday and Sunday performances with 
   assert.equal(profile.balance, 960);
   assert.equal(program(date(84)).play, plays.honey);
   assert.ok(theaterScene(profile, date(85)).lines.includes(plays.honey.routes[1][2]));
+});
+
+test('charm adds a single line to an old weekend performance and its archived route', t => {
+  const directory = mkdtempSync(join(tmpdir(), 'duskbell-show-improvise-'));
+  const file = join(directory, 'test.sqlite');
+  let now = Date.parse('2026-12-27T04:59:59.999+08:00');
+  let game = openGame(file, () => now);
+  t.after(() => {
+    game.close();
+    rmSync(directory, { recursive: true });
+  });
+  const player = 'performer';
+  const read = () => game.read(player);
+  const apply = (action, value = read().day) => {
+    const result = game.apply(player, read().version, action, value);
+    assert.ok(result.receipt, action);
+    return result;
+  };
+  for (const [action, value] of [['name', '秋'], ['avatar', 'braid'], ['mask', 'plain'], ['origin', 'scholar'],
+    ['enroll'], ['clue', 'gear'], ['enter'], ['clear'], ['report']]) apply(action, value);
+  const { day } = read();
+  apply('show-enter');
+  apply('show-rise');
+  assert.equal(advanceTheater(read().profile, 'show-improvise', day, day), null);
+  apply('show-choose-0');
+  const legacy = { ...read().profile, attributes: { charm: 6 } };
+  game.close();
+  const db = new DatabaseSync(file);
+  db.prepare('UPDATE saves SET profile = ? WHERE player = ?').run(JSON.stringify(legacy), player);
+  db.close();
+  game = openGame(file, () => now);
+  const before = read();
+  const weaker = { ...before.profile, attributes: { charm: 5 } };
+  assert.equal(advanceTheater(weaker, 'show-improvise', day, day), null);
+  assert.ok(!theaterScene(weaker, day).actions.some(([action]) => action === 'show-improvise'));
+  assert.ok(theaterScene(before.profile, day).actions.some(([action]) => action === 'show-improvise'));
+  const improv = apply('show-improvise');
+  assert.equal(improv.profile.show.phase, 'climax');
+  assert.equal(improv.profile.balance, before.profile.balance);
+  assert.equal(improv.profile.experience, before.profile.experience);
+  assert.equal(advanceTheater(improv.profile, 'show-improvise', day, day), null);
+  assert.match(theaterScene(improv.profile, day).lines.join('\n'), /你接住了那個停頓/);
+  const finish = apply('show-finish');
+  assert.equal(finish.profile.balance, before.profile.balance + 40);
+  const bill = `${program(day).key}-0`;
+  assert.deepEqual(finish.profile.playbills, { [bill]: day });
+  assert.match(theaterScene(finish.profile, day, bill).lines.join('\n'), /你接住了那個停頓/);
+  assert.doesNotMatch(theaterScene({ ...finish.profile, playbillImprovisations: undefined }, day, bill).lines.join('\n'), /你接住了那個停頓/);
+  now++;
+  assert.equal(game.apply(player, before.version, 'show-improvise', day).receipt.id, improv.receipt.id);
+  assert.equal(game.apply(player, improv.version, 'show-finish', day).receipt.id, finish.receipt.id);
+  assert.deepEqual(read().profile, finish.profile);
 });
 
 test('the XP cap covers all five sources in every last-action order without blocking the other rewards', t => {
