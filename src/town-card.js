@@ -884,9 +884,10 @@ export function renderCard(player, state, page = 'home', history = [], preview) 
       components.push(...options.map(item => row(item)));
     } else if (run?.phase === 'fight') {
       const supplies = adventure.supplies.map(([action, label]) => button(action, label));
-      if (options.length > 5) components.push(row(...options.splice(0, 5)));
+      const extraActions = options.splice(5);
       components.push(row(...options));
       if (supplies.length > 2) components.push(row(...supplies.splice(0, 2)));
+      if (extraActions.length) components.push(row(...extraActions, ...supplies.splice(0, 1)));
       components.push(...supplies.map(item => row(item)));
     } else if (options.length) components.push(row(...options));
     if (adventure.gearActions?.length) components.push(row(...adventure.gearActions.map(([action, label]) => secondary(action, label))));

@@ -64,6 +64,49 @@ function journey(t, start) {
     attempt: (player, action) => game.apply(player, read(player).version, action, read(player).day) };
 }
 
+test('a SQLite snapshot restores both travelers, open holdings, receipts and an unfinished trip', t => {
+  const { apply, board, enroll, file, read } = journey(t, monday);
+  for (const player of ['主存檔', '同行旅人']) {
+    enroll(player);
+    for (const [action, value] of [['clue', 'gear'], ['enter'], ['clear'], ['report']]) apply(player, action, value);
+  }
+  const player = '主存檔';
+  const market = board();
+  const order = `trade-slime-buy-1-${market.slot}`;
+  const bought = apply(player, order);
+  const trip = apply(player, 'heart-enter');
+  const saved = apply(player, 'heart-investigate');
+  const peer = read('同行旅人');
+  const snapshot = join(file, '..', 'snapshot.sqlite');
+  const source = new DatabaseSync(file);
+  try {
+    source.prepare('VACUUM INTO ?').run(snapshot);
+  } finally {
+    source.close();
+  }
+  apply(player, 'heart-retreat');
+  assert.notDeepEqual(read(player).profile.expedition, saved.profile.expedition);
+
+  const restored = openGame(snapshot, () => monday + dayLength, () => assert.fail('a restored trip must not draw again'));
+  try {
+    assert.deepEqual(restored.read(player).profile, saved.profile);
+    assert.deepEqual(restored.read('同行旅人').profile, peer.profile);
+    for (const [action, previous] of [[order, bought], ['heart-enter', trip]]) {
+      assert.deepEqual(restored.apply(player, previous.version - 1, action, previous.day).receipt, previous.receipt);
+    }
+    assert.equal(restored.read(player).version, saved.version);
+    const checked = restored.apply(player, saved.version, 'heart-observe');
+    const cleared = restored.apply(player, checked.version, 'heart-door');
+    assert.equal(cleared.profile.expedition.result, 'success');
+    assert.deepEqual(cleared.profile.exchange.holdings, bought.profile.exchange.holdings);
+    assert.equal(restored.apply(player, checked.version, 'heart-door').receipt.id, cleared.receipt.id);
+    assert.equal(restored.read(player).profile.materials, 4);
+    assert.equal(read(player).profile.expedition.result, 'retreat');
+  } finally {
+    restored.close();
+  }
+});
+
 test('a new traveler resumes across 05:00 and balances seven days of actual town activity', t => {
   const firstBell = Date.parse('2027-01-05T04:59:59.999+08:00');
   const { apply, attempt, at, board, enroll, read, reopen, replay } = journey(t, firstBell);

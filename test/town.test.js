@@ -20,6 +20,7 @@ import { drawCourtBattle } from '../src/court-battles.js';
 import { character, xpForLevel } from '../src/character.js';
 import { advanceCase } from '../src/residents.js';
 import { renderCard } from '../src/town-card.js';
+import { framedReply } from '../src/card-frame.js';
 import { respond, readScope, checkIdentity, town } from '../src/town.js';
 
 const app = '123456789012345678';
@@ -2426,6 +2427,39 @@ test('legacy fights preview the intellect spell once and keep the diamond mirror
   assert.match(result.detail, /符文術打在鏡面上/);
   assert.equal(result.enemyHealth, reflection.enemyHealth);
   assert.equal(result.health, reflection.health - turn.damage - turn.spellDamage);
+});
+
+test('a full battle card fits the native frame with focus, spell, supplies and all companion skills', t => {
+  const game = openGame(':memory:', () => basePriceTime, () => 0.9);
+  t.after(() => game.close());
+  completeTutorial(game);
+  const player = '42';
+  const read = () => game.read(player);
+  for (const action of ['heart-enter-spade', 'heart-fight']) {
+    assert.ok(game.apply(player, read().version, action, read().day).receipt);
+  }
+  const state = read();
+  const { profile } = state;
+  const { expedition } = profile;
+  const { battle } = expedition;
+  Object.assign(profile, { profession: 'guardian', companion: 'slime', friends: { slime: { bond: 700 } },
+    life: { stock: { salve: 1, stew: 1 } }, battleRecord: { bossWins: { heart: state.day } } });
+  Object.assign(expedition, { health: 10, round: 1, enemyHealth: battle.waves.at(-1).health });
+  expedition.battle.wave = battle.waves.length - 1;
+  Object.assign(expedition.bonuses, { agility: 16, intellect: 16, will: 16 });
+  const preview = renderCard(player, state);
+  const noArt = readFrame(framedReply(preview));
+  const art = readFrame(framedReply(preview, {
+    thumbnail: { url: 'attachment://traveler.png', description: '旅人頭像' },
+    image: { url: 'attachment://spade.png', description: '黑桃王陵' }
+  }));
+  assert.deepEqual(noArt.components, art.components);
+  assert.equal(noArt.content, art.content);
+  const labels = noArt.components.flatMap(row => row.components).map(button => button.label);
+  for (const label of ['攻擊', '防禦', '側身閃避', '集中精神防禦', '符文術', '【鐵衛】防禦反擊', '吃黑麥麵包',
+    '抹藥膏', '喝魚湯', '黏液減速', '軟體護盾', '細胞再生', '撤退']) {
+    assert.ok(labels.some(item => item.startsWith(label)), label);
+  }
 });
 
 test('a legacy fight previews vitality defense and keeps one agility dodge across 05:00', async t => {
