@@ -186,7 +186,7 @@ function explore(run, read, court, fight) {
   fightExpedition(run, read, fight === true ? {} : fight);
 }
 
-function fightExpedition(run, read, { supported = false, pressAttack = false }) {
+function fightExpedition(run, read, { supported = false, pressAttack = false, useStew = false }) {
   const { profile: initial } = read();
   run(supported && canUseBossSupport(initial, initial.expedition) ? 'heart-fight-supported' : 'heart-fight');
   for (let turns = 0; turns < 70; turns++) {
@@ -202,6 +202,7 @@ function fightExpedition(run, read, { supported = false, pressAttack = false }) 
     else if (turn.canFocus) action = 'heart-focus';
     else if (turn.canEvade) action = 'heart-evade';
     else if (turn.reflectsAttack || (!pressAttack && turn.damage && turn.attack < expedition.enemyHealth)) action = 'heart-defend';
+    else if (expedition.health <= 7 && useStew && profile.life?.stock?.stew) action = 'heart-stew';
     else if (profile.bread && expedition.health <= 7) action = 'heart-bread';
     else if (turn.spellDamage >= turn.attack && !turn.reflectsAttack) action = 'heart-spell';
     run(action);
@@ -338,7 +339,47 @@ test('four offline routines exercise the real progression and reconcile two year
   assert.ok(character(read('occasional').profile).level < 100);
 });
 
-function compareDeepWork(t, route) {
+const salveDay = { actions: ['life-craft', 'life-craft', 'life-craft'], batch: 'salve' };
+const recipePlans = {
+  salves: [
+    { actions: ['life-gather', 'life-gather', 'life-gather'] }, salveDay
+  ],
+  mixed: [
+    ...Array.from({ length: 3 }, () => ({ actions: ['life-gather', 'life-fish', 'life-season'] })),
+    salveDay, { actions: ['life-stew', 'life-stew', 'life-stew'], batch: 'stew' }
+  ]
+};
+const recipeInputs = {
+  'life-craft': { output: 'salve', items: ['herbs'] },
+  'life-stew': { output: 'stew', items: ['fish', 'plant'] }
+};
+const warmupDays = 4;
+
+function cookingDay(plan, activeDay) {
+  if (activeDay <= warmupDays) return { actions: ['life-gather', 'life-gather', 'life-craft'], warmup: true };
+  return plan[(activeDay - warmupDays - 1) % plan.length];
+}
+
+function prepareRecipes(run, read, schedule, results) {
+  for (const action of schedule.actions) {
+    const recipe = recipeInputs[action];
+    const { profile, quote } = read();
+    run(action);
+    if (!recipe) continue;
+    const stock = read().profile.life.stock;
+    const before = profile.life.stock;
+    assert.equal(stock[recipe.output], (before[recipe.output] ?? 0) + 1);
+    for (const item of recipe.items) {
+      assert.equal(stock[item], before[item] - 1);
+      // Plants have a raw batch quote but no standalone buyback. Value all
+      // consumed stock at the game day's quote without charging it twice in cash.
+      results.materialValue[recipe.output] += quote[item === 'plant' ? 'material' : item];
+    }
+    results.produced[recipe.output]++;
+  }
+}
+
+function compareDeepWork(t, route, recipes) {
   const combat = route === 'combat';
   const { apply, at, board, enroll, file, read, reseed } = journey(t, monday);
   const calendars = [
@@ -350,10 +391,13 @@ function compareDeepWork(t, route) {
     { name: 'occasional', every: 4 },
     { name: 'fixed-offset', every: 1 }
   ];
-  const scenarios = calendars.flatMap(calendar => policies.map(policy => ({
-    calendar, policy, player: `${calendar.name}-${policy.name}`, days: 0, visits: 0, offsets: 0, premium: 0, skippedTripMargin: 0,
-    cashBlocks: 0, defeats: 0, rescue: 0, medical: 0, supplies: 0, breadUsed: 0
-  })));
+  const scenarios = calendars.filter(calendar => recipes !== 'salves' || calendar.name === 'daily')
+    .flatMap(calendar => policies.map(policy => ({
+      calendar, policy, player: `${calendar.name}-${policy.name}`, days: 0, visits: 0, offsets: 0, premium: 0, skippedTripMargin: 0,
+      cashBlocks: 0, defeats: 0, rescue: 0, medical: 0, supplies: 0, breadUsed: 0,
+      ...(recipes && { cooking: { batches: { salve: 0, stew: 0 }, produced: { salve: 0, stew: 0 },
+        sold: { salve: 0, stew: 0 }, revenue: { salve: 0, stew: 0 }, materialValue: { salve: 0, stew: 0 }, stewUsed: 0 } })
+    })));
   const tours = Object.keys(courts);
   for (const { player } of scenarios) {
     enroll(player);
@@ -364,10 +408,13 @@ function compareDeepWork(t, route) {
     at(monday + day * dayLength);
     const issue = board().issue.id;
     for (const scenario of scenarios) {
-      const { calendar, policy, player } = scenario;
+      const { calendar, policy, player, cooking } = scenario;
       if (!calendar.plays(day)) continue;
       scenario.days++;
-      const offset = policy.every > 0 && scenario.days % policy.every === 0;
+      const schedule = cooking && cookingDay(recipePlans[recipes], scenario.days);
+      if (schedule?.batch) cooking.batches[schedule.batch]++;
+      const eligibleNumber = cooking ? cooking.batches[schedule.batch] : scenario.days;
+      const offset = policy.every > 0 && eligibleNumber > 0 && eligibleNumber % policy.every === 0;
       let state = read(player);
       const run = (action, value) => {
         state = apply(player, action, value, state);
@@ -377,10 +424,17 @@ function compareDeepWork(t, route) {
       run('pet-slime-talk-0');
       const plannedTrips = offset ? 1 : 2;
       const sellLifeWork = () => {
-        for (const action of ['life-gather', 'life-fish', 'life-gather']) run(action);
+        if (cooking) prepareRecipes(run, () => state, schedule, cooking);
+        else for (const action of ['life-gather', 'life-fish', 'life-gather']) run(action);
         if (!offset) {
-          run('life-sell-herbs-all');
-          run('life-sell-fish-all');
+          if (schedule?.warmup || schedule?.batch === 'salve') {
+            cooking.sold.salve += state.profile.life.stock.salve;
+            cooking.revenue.salve += run('life-sell-salve-all').receipt.silver;
+            if (scenario.days === warmupDays) run('life-sell-herbs-all');
+          } else if (!cooking) {
+            run('life-sell-herbs-all');
+            run('life-sell-fish-all');
+          }
           return;
         }
         const { profile, day: gameDay, quote, tariff } = state;
@@ -388,6 +442,11 @@ function compareDeepWork(t, route) {
         assert.ok(offer, `${player} needs three intact outputs and a trip to offset`);
         assert.equal(offer.tripsLeft, combat ? 1 : 0);
         const sold = run(`life-deep-sell-${offer.total}`);
+        if (cooking) {
+          assert.deepEqual(offer.items.map(({ item, quantity }) => [item, quantity]), [[schedule.batch, 3]]);
+          cooking.sold[schedule.batch] += 3;
+          cooking.revenue[schedule.batch] += sold.receipt.silver;
+        }
         assert.equal(sold.receipt.silver, offer.total);
         assert.equal(sold.profile.experience - profile.experience, offer.experience);
         assert.equal(successfulExpeditions(sold.profile), successfulExpeditions(profile));
@@ -411,19 +470,21 @@ function compareDeepWork(t, route) {
           scenario.cashBlocks++;
           continue;
         }
-        if (combat && state.profile.bread === 0 && state.profile.balance >= entry + prices.bread) {
+        const stewBefore = cooking ? state.profile.life.stock.stew ?? 0 : 0;
+        if (combat && !stewBefore && state.profile.bread === 0 && state.profile.balance >= entry + prices.bread) {
           scenario.supplies -= run('buy-bread').receipt.silver;
         }
         const { profile: before } = state;
         // Pair the random draws by real visit number, even across different dates.
         const rollSeed = Math.imul(scenario.visits + 1, 0x9e3779b1);
         reseed(24017 ^ rollSeed);
-        const fight = combat && { supported: true, pressAttack: (rollSeed >>> 28) < 4 };
+        const fight = combat && { supported: true, pressAttack: (rollSeed >>> 28) < 4, useStew: Boolean(cooking) };
         explore(run, () => state, tours[scenario.visits % tours.length], fight);
         const { profile, receipt } = state;
         scenario.visits++;
         trips++;
         if (combat) scenario.breadUsed += before.bread - profile.bread;
+        if (cooking) cooking.stewUsed += stewBefore - (profile.life.stock.stew ?? 0);
         if (profile.expedition.result === 'defeat') {
           assert.ok(combat);
           const { rescue, medical } = profile.expedition.recovery;
@@ -466,18 +527,20 @@ function compareDeepWork(t, route) {
       COUNT(CASE WHEN label LIKE '被%擊倒　救援 %' THEN 1 END) AS defeats,
       SUM(CASE WHEN label LIKE '被%擊倒　救援 %' THEN -silver ELSE 0 END) AS recovery,
       SUM(CASE WHEN action = 'buy-bread' THEN -silver ELSE 0 END) AS supplies,
+      SUM(CASE WHEN action = 'life-sell-salve-all' OR action LIKE 'life-deep-sell-%' THEN silver ELSE 0 END) AS crafting,
       MIN(CASE WHEN action = 'house-buy' THEN day END) AS firstHouse,
       MIN(CASE WHEN action = 'house-upgrade-5' THEN day END) AS castle
       FROM receipts WHERE player = ?`);
     const experienceByCalendar = new Map();
     for (const scenario of scenarios) {
       const { calendar, policy, player, days, offsets, visits, premium, skippedTripMargin,
-        defeats, rescue, medical, supplies, breadUsed, cashBlocks } = scenario;
+        defeats, rescue, medical, supplies, breadUsed, cashBlocks, cooking } = scenario;
       const { profile } = read(player);
       const receipts = ledger.get(player);
       const { invested, current } = residence(profile);
       assert.equal(days, calendar.activeDays);
-      assert.equal(offsets, policy.every ? Math.floor(days / policy.every) : 0);
+      const eligibleDays = cooking ? Object.values(cooking.batches) : [days];
+      assert.equal(offsets, policy.every ? eligibleDays.reduce((total, batchDays) => total + Math.floor(batchDays / policy.every), 0) : 0);
       assert.equal(receipts.offsets, offsets);
       assert.equal(visits + offsets + cashBlocks, days * 2);
       assert.equal(successfulExpeditions(profile), visits - defeats + 1);
@@ -489,18 +552,31 @@ function compareDeepWork(t, route) {
         assert.equal(receipts.defeats, defeats);
         assert.equal(receipts.recovery, rescue + medical);
         assert.equal(receipts.supplies, supplies);
-        assert.ok(supplies > 0 && breadUsed > 0, `${player} must use purchased supplies`);
+        if (!cooking) assert.ok(supplies > 0 && breadUsed > 0, `${player} must use purchased supplies`);
         assert.equal(2 + supplies / prices.bread, breadUsed + profile.bread);
       } else {
         if (!experienceByCalendar.has(calendar.name)) experienceByCalendar.set(calendar.name, profile.experience);
         assert.equal(profile.experience, experienceByCalendar.get(calendar.name));
       }
 
+      if (cooking) {
+        const { sold, produced, stewUsed, materialValue, revenue, batches } = cooking;
+        assert.equal(produced.salve, warmupDays + batches.salve * 3);
+        assert.equal(produced.stew, batches.stew * 3);
+        assert.equal(sold.salve, produced.salve);
+        assert.equal(sold.stew + stewUsed + (profile.life.stock.stew ?? 0), produced.stew);
+        assert.equal(receipts.crafting, revenue.salve + revenue.stew);
+        if (recipes === 'mixed' && policy.every !== 1) assert.ok(stewUsed > 0, `${player} must use some unsold soup`);
+        t.diagnostic(`recipe-cost ${JSON.stringify({ recipes, player, batches, offsets, produced, sold, stewUsed,
+          stewStock: profile.life.stock.stew ?? 0, revenue, materialValue,
+          craftMargin: revenue.salve + revenue.stew - materialValue.salve - materialValue.stew })}`);
+      }
+
       const tombs = Object.fromEntries(tours.map(key => {
         const { research, readActs = 0 } = courtProgress(profile, key);
         return [key, { visits: courtVisits(profile, key), research, chapters: readActs }];
       }));
-      t.diagnostic(`deep-work ${JSON.stringify({ route, player, days, offsets, premium,
+      t.diagnostic(`deep-work ${JSON.stringify({ route, recipes, player, days, offsets, premium,
         ...(combat ? { visits, defeats, rescue, medical, supplies, breadUsed, cashBlocks } : { skippedTripMargin }),
         cash: profile.balance, wealth: profile.balance + invested,
         level: character(profile).level, xp: profile.experience,
@@ -522,3 +598,7 @@ function compareDeepWork(t, route) {
 test('two years of deep work schedules compare matched exploration and earning goals', longTest, t => compareDeepWork(t, 'peaceful'));
 
 test('two years of combat deep work schedules compare offsets after supplies and recovery', longTest, t => compareDeepWork(t, 'combat'));
+
+test('two years of salve batches compare the premium after recipe inputs', longTest, t => compareDeepWork(t, 'combat', 'salves'));
+
+test('two years of mixed recipes compare actual stew sales, supplies and input costs', longTest, t => compareDeepWork(t, 'combat', 'mixed'));
