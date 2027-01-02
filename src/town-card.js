@@ -3,7 +3,7 @@ import {
   activeExpedition, avatars, clues, dailyTrips, masks, origins, prices, residence, tripsUsed
 } from './first-night.js';
 import { advancedLifeAction, dailyLifeActions, lifeJobs, lifeProducts, lifeState, masteryLimit, workshopScene } from './life.js';
-import { fishingLocationAction, fishingScene } from './fishing.js';
+import { fishingLocationAction, fishingScene, fishingWeather } from './fishing.js';
 import { eventShop, eventShopPages, eventShopPurchase, isMarketSale, marketConditions, marketQuantityAction, openEventShops } from './market.js';
 import { exchangeScene } from './exchange.js';
 import { newsScene } from './gazette.js';
@@ -25,6 +25,7 @@ import { canDine, courts, courtProgress, hasFourCrowns, hasStorybook, roomFor } 
 import { alternateEndings, branches } from './alternate-endings.js';
 import { attributeResponse, discoveries } from './investigation.js';
 import { confirmBlackMarket, confirmPurseTheft, confirmSealVerdict, purseInquiryScene, purseRevisitScene, residentScene } from './residents.js';
+import { inquiryVerdict } from './inquiry.js';
 import { companions } from './companion-stories.js';
 import { availableSkills, companionScene, isPetTalk } from './companions.js';
 import { program, theaterScene } from './theater.js';
@@ -78,6 +79,21 @@ function shareLines(profile, selected) {
   };
   return Object.keys(shareItems).filter(item => selected.includes(item))
     .map(item => `${shareItems[item]}　${values[item]()}`);
+}
+
+function pendingTownTask(profile, day) {
+  const { show, ticketOrder: ticket, theaterDelivery: cargo, purseCase: purse, honey } = profile;
+  if (ticket && !ticket.withdrawn && !ticket.delivered) {
+    if (!ticket.seized) return ['ticket-order', '繼續首演樣票委託'];
+    if (!inquiryVerdict(ticket.inquiry, ticket.seized)) return ['ticket-order-inquiry', '繼續首演樣票盤查'];
+  }
+  if (cargo && !cargo.withdrawn && !cargo.delivered) {
+    if (!cargo.seized) return ['cargo', '繼續紙王冠補運'];
+    if (!inquiryVerdict(cargo.inquiry, cargo)) return ['cargo-inquiry', '繼續紙王冠盤查'];
+  }
+  if (purse && !purse.closedDay && !purse.withdrawnDay) return ['residents', '繼續查錢袋案'];
+  if (!honey?.closed && (honey?.boat || honey?.slip)) return ['honey', '繼續查劇院貨單'];
+  if (show?.day === day && show.phase !== 'curtain') return ['theater', '繼續今天的演出'];
 }
 
 function expeditionScene(profile, day, page, tariff) {
@@ -405,8 +421,9 @@ export function renderCard(player, state, page = 'home', history = [], preview) 
 
   if (profile?.balance !== undefined && !sharing) {
     const title = profile.title ? `〔${profile.title}〕` : '';
+    const weather = profile.stage === 'complete' ? `　·　今日天氣 ${fishingWeather(day)}` : '';
     lines.push(`${title}**${escapeMarkdown(profile.name)}**　｜　${profile.balance} 銀`,
-      `-# 遊戲日 ${day}　·　王陵剩 ${dailyTrips - tripsUsed(profile, day)} 趟`);
+      `-# 遊戲日 ${day}${weather}　·　王陵剩 ${dailyTrips - tripsUsed(profile, day)} 趟`);
   }
   if (notice) lines.push(notice);
 
@@ -955,6 +972,12 @@ export function renderCard(player, state, page = 'home', history = [], preview) 
         break;
       case 'complete':
         art.scene = 'tower';
+        const pending = pendingTownTask(profile, day);
+        if (pending) {
+          const [action, label] = pending;
+          lines.push(`**待續**　${label}`);
+          if (action !== 'residents') components.push(row(button(action, label)));
+        }
         if (profile.expedition?.phase === 'ended') {
           const { room } = roomFor(profile.expedition);
           const investigated = profile.expedition.result === 'success' && profile.expedition.observed;

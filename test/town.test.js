@@ -3027,6 +3027,73 @@ test('unsettled commissions can be withdrawn after 05:00 while preserving clues 
   assert.equal(read().profile.theaterDelivery.willBeCaught, true);
 });
 
+test('private cards show the same weather as fishing and trade across the 05:00 rollover', async t => {
+  let now = Date.parse('2026-12-27T04:59:59.999+08:00');
+  const game = openGame(':memory:', () => now);
+  t.after(() => game.close());
+  completeTutorial(game);
+  const read = () => game.read('42');
+  const interact = event => respond(event, app, scope, game);
+  const previousDay = read().day;
+  assert.match((await interact(input)).content, new RegExp(`今日天氣 ${fishingWeather(previousDay)}`));
+  now++;
+  const today = read();
+  const forecast = fishingWeather(today.day);
+  assert.notEqual(forecast, fishingWeather(previousDay));
+  for (const page of ['home', 'market', 'fishing']) {
+    const card = renderCard('42', today, page);
+    assert.match(card.content, new RegExp(`今日天氣 ${forecast}`));
+  }
+  assert.doesNotMatch(renderCard('42', today, 'share').content, /今日天氣/);
+  assert.deepEqual(read(), today);
+});
+
+test('the home card links saved commissions and shows without displacing an active expedition', async t => {
+  let now = Date.parse('2026-12-27T12:00:00+08:00');
+  const game = openGame(':memory:', () => now, () => 0.5);
+  t.after(() => game.close());
+  completeTutorial(game);
+  const read = () => game.read('42');
+  const apply = action => {
+    const result = game.apply('42', read().version, action, read().day);
+    assert.ok(result.receipt, action);
+    return result;
+  };
+  const interact = event => respond(event, app, scope, game);
+  const controls = card => card.components.flatMap(row => row.components);
+  const press = (card, label) => {
+    const control = controls(card).find(item => item.label === label);
+    assert.ok(control, label);
+    return interact({ ...button, customId: control.custom_id });
+  };
+  assert.doesNotMatch((await interact(input)).content, /\*\*待續\*\*/);
+  apply('show-enter');
+  const seated = read();
+  const programCard = await interact(input);
+  assert.match(programCard.content, /\*\*待續\*\*　繼續今天的演出/);
+  assert.match((await press(programCard, '繼續今天的演出')).content, /入席/);
+  assert.deepEqual(read(), seated);
+  now += 86_400_000;
+  assert.doesNotMatch((await interact(input)).content, /繼續今天的演出/);
+  apply('honey-boat');
+  assert.match((await press(await interact(input), '繼續查劇院貨單')).content, /王冠上的蜂蜜/);
+  apply('honey-slip');
+  apply('honey-report');
+  apply('ticket-order-accept-legal');
+  now += 86_400_000;
+  const accepted = read();
+  const resume = await interact(input);
+  assert.match(resume.content, /\*\*待續\*\*　繼續首演樣票委託/);
+  assert.match((await press(resume, '繼續首演樣票委託')).content, /首演樣票委託/);
+  assert.deepEqual(read(), accepted);
+  apply('heart-enter');
+  assert.doesNotMatch((await interact(input)).content, /繼續首演樣票委託/);
+  apply('heart-retreat');
+  apply('ticket-order-pickup');
+  apply('ticket-order-deliver');
+  assert.doesNotMatch((await interact(input)).content, /繼續首演樣票委託/);
+});
+
 test('share preview lists only selected public fields and does not include private card data', async t => {
   const game = openGame(':memory:', () => basePriceTime);
   t.after(() => game.close());
