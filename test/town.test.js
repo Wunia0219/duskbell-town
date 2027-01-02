@@ -2538,6 +2538,98 @@ test('an old boss trip can preview, decline or choose a supported mirror duel an
   assert.equal(read().profile.title, '紅心鏡戰首勝');
 });
 
+test('unsettled commissions can be withdrawn after 05:00 while preserving clues and the original cargo risk', async t => {
+  const directory = mkdtempSync(join(tmpdir(), 'duskbell-commission-withdrawal-'));
+  const file = join(directory, 'test.sqlite');
+  let now = Date.parse('2026-12-27T04:59:59.999+08:00');
+  let game = openGame(file, () => now, () => 0);
+  t.after(() => {
+    game.close();
+    rmSync(directory, { recursive: true });
+  });
+  completeTutorial(game);
+  const read = () => game.read('42');
+  const apply = (action, day = read().day) => game.apply('42', read().version, action, day);
+  const interact = event => respond(event, app, scope, game);
+  const control = (card, label) => card.components.flatMap(row => row.components).find(item => item.label?.startsWith(label));
+  const click = (card, label) => {
+    const item = control(card, label);
+    assert.ok(item, label);
+    return { ...button, customId: item.custom_id };
+  };
+  const press = (card, label) => interact(click(card, label));
+  const cases = async () => {
+    const home = await interact(input);
+    return press(home, control(home, '繼續查案') ? '繼續查案' : '居民與案件');
+  };
+  const cargo = async () => press(await press(await cases(), '王冠上的蜂蜜'), '查看紙王冠補運');
+  const purseWithdrawal = '免費放棄尋袋委託';
+  const cargoWithdrawal = '免費交還原箱並放棄補運';
+  for (const action of ['case-accept', 'case-witness', 'honey-cargo', 'honey-slip', 'cargo-depart-smuggle']) {
+    assert.ok(apply(action).receipt, action);
+  }
+  const original = read();
+  assert.equal(original.profile.theaterDelivery.willBeCaught, true);
+  assert.equal(control(await cases(), purseWithdrawal), undefined);
+  assert.equal(control(await cargo(), cargoWithdrawal), undefined);
+  assert.equal(apply('case-withdraw').receipt, undefined);
+  assert.equal(apply('cargo-withdraw').receipt, undefined);
+  assert.deepEqual(read(), original);
+
+  now++;
+  game.close();
+  game = openGame(file, () => now, () => assert.fail('withdrawing and reaccepting cargo must not redraw its risk'));
+  const purse = click(await cases(), purseWithdrawal);
+  const abandoned = await interact(purse);
+  assert.match(abandoned.content, /再次接案可以沿用原本的查證紀錄/);
+  assert.equal(apply('case-witness').receipt, undefined);
+  const box = click(await cargo(), cargoWithdrawal);
+  const returned = await interact(box);
+  assert.match(returned.content, /原箱已交還葛魯/);
+  const withdrawn = read();
+  assert.deepEqual(withdrawn.profile, { ...original.profile,
+    purseCase: { ...original.profile.purseCase, withdrawnDay: withdrawn.day },
+    theaterDelivery: { ...original.profile.theaterDelivery, withdrawn: { day: withdrawn.day, returnedTo: '葛魯' } } });
+  assert.equal(apply('cargo-deliver').receipt, undefined);
+  for (const event of [purse, box]) assert.match((await interact(event)).content, /已處理/);
+  assert.deepEqual(read(), withdrawn);
+
+  const reopened = await press(await cases(), '接下尋袋委託');
+  assert.match(reopened.content, /船夫的證詞/);
+  assert.equal(read().profile.purseCase.withdrawnDay, undefined);
+  assert.deepEqual(read().profile.purseCase.witness, original.profile.purseCase.witness);
+  await press(await cargo(), '確認走私出發');
+  assert.equal(read().profile.theaterDelivery.withdrawn, undefined);
+  assert.equal(read().profile.theaterDelivery.willBeCaught, true);
+});
+
+test('share preview lists only selected public fields and does not include private card data', async t => {
+  const game = openGame(':memory:', () => basePriceTime);
+  t.after(() => game.close());
+  completeTutorial(game);
+  const read = () => game.read('42');
+  const before = read();
+  const interact = event => respond(event, app, scope, game);
+  const controls = card => card.components.flatMap(row => row.components);
+  const press = (card, label) => interact({ ...button, customId: controls(card).find(item => item.label === label).custom_id });
+  const preview = await press(await press(await interact(input), '角色與背包'), '分享預覽');
+  assert.match(preview.content, /旅人分享預覽/);
+  assert.doesNotMatch(preview.content, /\d+ 銀|遊戲日|Lv\.|黑麥麵包|借書證/);
+  assert.equal(preview.thumbnail, undefined);
+  const menu = controls(preview).find(item => item.options);
+  assert.equal(menu.max_values, menu.options.length);
+  const select = values => ({ ...button, isButton: () => false, isStringSelectMenu: () => true, customId: menu.custom_id, values });
+  const selected = await interact(select(['level', 'collection']));
+  assert.match(selected.content, /角色等級　Lv\.\d+\n收藏進度　0\/80/);
+  assert.doesNotMatch(selected.content, /旅人名稱　|佩戴稱號　|王冠進度　|正篇回憶　|\d+ 銀|遊戲日|收據/);
+  assert.equal(await interact(select(['balance'])), undefined);
+  assert.equal(await interact(select(['level', 'level'])), undefined);
+  assert.equal(await interact({ ...select(['name']), user: { id: '84' } }), undefined);
+  const empty = await interact(select([]));
+  assert.doesNotMatch(empty.content, /Lv\.|收藏進度　/);
+  assert.deepEqual(read(), before);
+});
+
 for (const [key, shop, goods, price, timestamp, story] of [
   ['ferry', '巡迴商人', { bread: 2, torch: 1 }, 9, '2026-12-26T04:59:59.999+08:00',
     ['life-fish', 'walk-quay-boot-0', 'walk-quay-parcel-0']],

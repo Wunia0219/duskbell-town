@@ -190,13 +190,19 @@ export function advanceCase(profile, action, day, tariff = prices, confirmationD
   if (action === recoverSeal || action === returnSeal) return advancePurseRemedy(profile, action, day);
   if (action.startsWith(inquiryPrefix)) return advancePurseInquiry(profile, action, day, tariff, confirmationDay);
   const file = profile.purseCase;
-  if (action === 'case-accept' && !file) {
-    return change({ ...profile, purseCase: { acceptedDay: day } }, `接下「${caseName}」`);
+  if (action === 'case-accept' && (!file || file.withdrawnDay)) {
+    const purseCase = { ...file, acceptedDay: day };
+    delete purseCase.withdrawnDay;
+    return change({ ...profile, purseCase }, `接下「${caseName}」`);
   }
-  if (!file) return { notice: '請先向啵啵接下尋袋委託。' };
+  if (!file || file.withdrawnDay) return { notice: '請先向啵啵接下尋袋委託。' };
   if (file.closedDay) return { notice: file.blackMarket ? '這件委託已從黑市結算，可以重讀案卷。' :
     '啵啵已經收回錢袋，你可以重讀案件紀錄。' };
   if (file.theft) return { notice: '錢袋已被擅自帶走，請從失竊案卷繼續查證與交還。' };
+  if (action === 'case-withdraw') {
+    if (!(file.acceptedDay < day)) return { notice: '跨日後可免費放棄尚未交差的尋袋委託。' };
+    return change({ ...profile, purseCase: { ...file, withdrawnDay: day } }, '免費放棄尋袋委託，保留已查證線索');
+  }
 
   if (action === confirmPurseTheft) {
     if (!file.witness || !file.evidence) return { notice: '先查清錢袋的位置和歸屬。' };
@@ -231,7 +237,8 @@ export function residentScene(profile, day, tariff = prices, page = 'residents')
   const lines = ['### 居民與案件',
     `今日深入查證剩 ${checksLeft}/${dailyInvestigations} 次　｜　交差剩 ${canReport ? 1 : 0}/1 次`,
     '-# 台灣時間 05:00 恢復額度', '**酒館傳聞**', rumor, `**${caseName}**`];
-  if (!file) {
+  if (!file || file.withdrawnDay) {
+    if (file?.withdrawnDay) lines.push('上次委託已放棄。再次接案可以沿用原本的查證紀錄。');
     lines.push(`啵啵想找回她的錢袋。核對證詞和物證後，交差可領 ${tariff.reward} 銀。`);
     return { lines, actions: [['case-accept', '接下尋袋委託']] };
   }
@@ -256,6 +263,8 @@ export function residentScene(profile, day, tariff = prices, page = 'residents')
     if (!file.blackMarket || sealVerdict(file, transfer)) actions.push(['purse-revisit', '回訪啵啵']);
     return { lines, actions };
   }
+  const canWithdraw = file.acceptedDay < day;
+  const withdrawal = ['case-withdraw', '免費放棄尋袋委託'];
   if (file.witness && file.evidence) {
     if (page === 'purse-theft') {
       const { fine } = assessFine(profile, tariff, true);
@@ -286,12 +295,14 @@ export function residentScene(profile, day, tariff = prices, page = 'residents')
     const actions = [['black-market', '查看黑市委託'], ['purse-theft', '查看偷竊選項']];
     if (canReport) actions.unshift(['case-report', `歸還錢袋並交差 · +${tariff.reward} 銀`]);
     else lines.push('今天已交差。證詞與物證會保留，05:00 後可再來歸還錢袋。');
+    if (canWithdraw) actions.push(withdrawal);
     return { lines, actions };
   }
   if (!checksLeft) {
     lines.push('今天已用完深入查證額度，05:00 後可接著查。');
-    return { lines, actions: [] };
+    return { lines, actions: canWithdraw ? [withdrawal] : [] };
   }
   const actions = Object.entries(leads).filter(([id]) => !file[id]).map(([id, lead]) => [`case-${id}`, lead.button]);
+  if (canWithdraw) actions.push(withdrawal);
   return { lines, actions };
 }

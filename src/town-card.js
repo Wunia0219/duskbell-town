@@ -31,7 +31,7 @@ import { earnedToday, dailyExperienceLimit } from './progression.js';
 import { attributeScene, character, characterScene, expeditionBonuses, levelAt, professionScene } from './character.js';
 import { activeProfession } from './professions.js';
 import { fieldScene, unlockedNotes } from './field-notes.js';
-import { album, crownTrips, relicAppraisal, wishLine } from './relics.js';
+import { album, collectionSize, crownTrips, relicAppraisal, wishLine } from './relics.js';
 import { itinerary, visitPage } from './itinerary.js';
 import { achievementPage, chapters } from './achievements.js';
 import { confirmHoneyDisguise, confirmHoneyVerdict, honeyScene } from './honey.js';
@@ -46,6 +46,10 @@ import { encounters, trailScene, encounterBook } from './encounters.js';
 import { buttonIcon, frameTheme } from './card-frame.js';
 
 export const cardPrefix = 'duskbell:v2:';
+export const shareItems = {
+  name: '旅人名稱', level: '角色等級', title: '佩戴稱號',
+  crowns: '王冠進度', memories: '正篇回憶', collection: '收藏進度'
+};
 
 const row = (...components) => ({ type: ComponentType.ActionRow, components });
 
@@ -60,6 +64,19 @@ function receiptLine(receipt) {
 
 function produceStock(stock) {
   return Object.entries(lifeProducts).map(([id, item]) => `${item.name} ×${stock[id] ?? 0}`).join('　');
+}
+
+function shareLines(profile, selected) {
+  const values = {
+    name: () => escapeMarkdown(profile.name),
+    level: () => `Lv.${levelAt(profile.experience)}`,
+    title: () => profile.title ? escapeMarkdown(profile.title) : '未佩戴',
+    crowns: () => `${Object.values(courts).filter(court => profile.catalog.includes(`${court.suit}王冠`)).length}/4`,
+    memories: () => `${Object.keys(courts).reduce((read, key) => read + (courtProgress(profile, key).readActs ?? 0), 0)}/32`,
+    collection: () => `${collectionSize(profile)}/80`
+  };
+  return Object.keys(shareItems).filter(item => selected.includes(item))
+    .map(item => `${shareItems[item]}　${values[item]()}`);
 }
 
 function expeditionScene(profile, day, page, tariff) {
@@ -355,12 +372,13 @@ export function renderCard(player, state, page = 'home', history = [], preview) 
   const secondary = (action, label) => button(action, label, ButtonStyle.Secondary);
   const lines = ['## 🔔 暮鐘鎮'];
   const components = [];
-  const art = { avatar: profile?.avatar };
   const adventure = profile?.stage === 'complete' && expeditionScene(profile, day, page, tariff);
   const trail = trailScene(adventure?.expedition);
   const inTown = profile?.stage === 'complete' && !adventure?.expedition;
+  const sharing = page === 'share' && inTown;
+  const art = { avatar: sharing ? undefined : profile?.avatar };
 
-  if (profile?.balance !== undefined) {
+  if (profile?.balance !== undefined && !sharing) {
     const title = profile.title ? `〔${profile.title}〕` : '';
     lines.push(`${title}**${escapeMarkdown(profile.name)}**　｜　${profile.balance} 銀`,
       `-# 遊戲日 ${day}　·　王陵剩 ${dailyTrips - tripsUsed(profile, day)} 趟`);
@@ -392,8 +410,18 @@ export function renderCard(player, state, page = 'home', history = [], preview) 
     }
     if (history.length) lines.push('### 近期銀幣收據', ...history.map(item => `${item.day} · ${receiptLine(item)}`));
     if (inTown) components.push(row(button('character', '配點與裝備'), secondary('album-heart', '四陵收藏'),
-      secondary('marks-town', '成就與稱號'), secondary('shelf', '旅人書架')));
+      secondary('marks-town', '成就與稱號'), secondary('shelf', '旅人書架'), secondary('share', '分享預覽')));
     components.push(row(secondary('home', adventure?.expedition ? '繼續探索' : '回到城鎮')));
+  } else if (sharing) {
+    const selected = Array.isArray(preview) ? preview : [];
+    const summary = shareLines(profile, selected);
+    lines.push('### 旅人分享預覽', summary.length ? '可複製下列勾選內容。' : '勾選要分享的項目。', ...summary);
+    const chooser = select('share-fields', '勾選要分享的項目', shareItems);
+    const menu = chooser.components[0];
+    menu.min_values = 0;
+    menu.max_values = menu.options.length;
+    for (const item of menu.options) if (selected.includes(item.value)) item.default = true;
+    components.push(chooser, row(secondary('bag', '角色與背包')));
   } else if (inTown && page === 'shelf') {
     const scene = travelBook(profile);
     lines.push(...scene.lines);
@@ -917,7 +945,8 @@ export function renderCard(player, state, page = 'home', history = [], preview) 
         }
         components.push(row(button('red-heart', '再探紅心王陵'), button('life', '生活'),
           secondary('market', '去市集'), secondary('housing', '住宅'),
-          button('residents', profile.purseCase && !profile.purseCase.closedDay ? '繼續查案' : '居民與案件')));
+          button('residents', profile.purseCase && !profile.purseCase.closedDay && !profile.purseCase.withdrawnDay ?
+            '繼續查案' : '居民與案件')));
         break;
     }
     if (profile?.balance !== undefined) {

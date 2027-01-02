@@ -39,16 +39,21 @@ export function advanceTheaterDelivery(profile, action, day, tariff, confirmatio
   if (!canOpenTheaterDelivery(profile)) return { notice: '先核對葛魯的船運簿和劇院原單，才能接下劇院補運。' };
 
   if (Object.hasOwn(departures, action)) {
-    if (trip) return { notice: '這箱紙王冠已有運送紀錄，請繼續原趟。' };
+    if (trip && !trip.withdrawn) return { notice: '這箱紙王冠已有運送紀錄，請繼續原趟。' };
     if (confirmationDay !== day) return { notice: '出發卡已跨日，請重新核對路線和代價。' };
     const route = departures[action];
     const theaterDelivery = { ...shipment, day, route, destination: destinations[route],
-      ...(route === 'smuggled' && { willBeCaught: random() < caughtChance }) };
+      ...(route === 'smuggled' && { willBeCaught: trip?.willBeCaught ?? (random() < caughtChance) }) };
     return change({ ...profile, theaterDelivery }, `${route === 'smuggled' ? '私下' : '登記後'}接運${shipment.item}`);
   }
 
-  if (!trip) return { notice: '先選擇運送路線並確認出發。' };
+  if (!trip || trip.withdrawn) return { notice: '先選擇運送路線並確認出發。' };
   const update = extra => ({ theaterDelivery: { ...trip, ...extra } });
+  if (action === 'cargo-withdraw') {
+    if (trip.delivered || trip.seized) return { notice: '已有交付或查扣紀錄，請接續原紀錄辦理。' };
+    if (!(trip.day < day)) return { notice: '跨日後可免費放棄尚未交付的劇院補運。' };
+    return change({ ...profile, ...update({ withdrawn: { day, returnedTo: trip.sender } }) }, `交還${trip.item}並放棄補運`);
+  }
   if (action === 'cargo-deliver') {
     if (trip.delivered || trip.seized) return { notice: '這箱紙王冠已有交付或查扣紀錄。' };
     if (confirmationDay !== day) return { notice: '交付卡已跨日，請重新核對今日運費與額度。' };
@@ -85,8 +90,9 @@ export function theaterDeliveryScene(profile, day, tariff, page) {
   if (!canOpenTheaterDelivery(profile)) {
     return { lines: [...lines, '先到劇院貨單案核對葛魯的船運簿和劇院原單。'], actions };
   }
-  if (!trip) {
+  if (!trip || trip.withdrawn) {
     const { fine } = assessFine(profile, tariff, true);
+    if (trip?.withdrawn) lines.push(`上次委託已免費放棄，原箱已交還${trip.withdrawn.returnedTo}。`);
     lines.push(`**貨物**　${shipment.sender}在${shipment.origin}交付${shipment.item}，收件人是${shipment.recipient}。`,
       `**合法運送**　在碼頭登記後送到${destinations.registered}，成功可領 ${deliveryPay('registered', tariff)} 銀。`,
       `**走私運送**　未登記送到${destinations.smuggled}，成功可領 ${deliveryPay('smuggled', tariff)} 銀。這條路有三分之一的機會被${watch}查獲。`,
@@ -123,6 +129,9 @@ export function theaterDeliveryScene(profile, day, tariff, page) {
     actions.push(['cargo-deliver', '交付原箱']);
   } else {
     lines.push('今日交差額度已用完。原箱和路線會保留，台灣時間 05:00 後可接續交付。');
+  }
+  if (!trip.seized && !trip.delivered && trip.day < day) {
+    actions.push(['cargo-withdraw', '免費交還原箱並放棄補運']);
   }
   return { lines, actions };
 }

@@ -25,7 +25,7 @@ import { activeExpedition, avatars } from './first-night.js';
 import { contracts, orderPattern, reminderPattern } from './exchange.js';
 import { newsAction } from './gazette.js';
 import { eventShopPurchase } from './market.js';
-import { actionUsesDay, cardPrefix, renderCard } from './town-card.js';
+import { actionUsesDay, cardPrefix, renderCard, shareItems } from './town-card.js';
 
 export function readScope(env) {
   const guildId = env.DUSKBELL_GUILD_ID?.trim();
@@ -87,6 +87,7 @@ pages.add('mirror');
 pages.add('forge');
 pages.add('shop-ferry');
 pages.add('shop-blue');
+pages.add('share');
 for (const key of Object.keys(encounters)) pages.add(`chronicle-${key}`);
 for (const key of Object.keys(districts)) pages.add(`street-${key}`);
 for (const key of Object.keys(chapters)) pages.add(`marks-${key}`);
@@ -249,6 +250,13 @@ export async function respond(interaction, appId, { guildId, channelId }, game) 
     if (state.profile?.stage !== 'complete' || activeExpedition(state.profile)) return;
     await interaction.deferUpdate();
     return showCard(interaction, state, action, [], relic);
+  } else if (interaction.isStringSelectMenu() && action === 'share-fields') {
+    const fields = interaction.values;
+    if (fields.some(item => !Object.hasOwn(shareItems, item)) || new Set(fields).size !== fields.length) return;
+    const state = game.read(player);
+    if (state.profile?.stage !== 'complete' || activeExpedition(state.profile)) return;
+    await interaction.deferUpdate();
+    return showCard(interaction, state, 'share', [], fields);
   } else if (interaction.isStringSelectMenu() && action === 'allocate') {
     if (interaction.values.length !== 1 || !Object.hasOwn(attributes, interaction.values[0])) return;
     action = `build-add-${interaction.values[0]}`;
