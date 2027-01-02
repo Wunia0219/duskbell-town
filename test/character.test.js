@@ -57,6 +57,17 @@ test('gear changes combat and peaceful options only on new departures, and old f
   assert.equal(advanceRedHeart(go(start, 'investigate'), 'heart-negotiate'), null);
 });
 
+test('vitality reduces defended damage at its thresholds without changing ordinary strikes', () => {
+  for (const [vitality, bonus] of [[10, 0], [15, 0], [16, 1], [21, 1], [22, 2], [40, 2]]) {
+    const expedition = { phase: 'fight', health: 12, enemyHealth: 14, round: 1, bonuses: { vitality } };
+    const turn = combatTurn(expedition);
+    assert.equal(turn.damage, 8);
+    assert.equal(turn.guarded, 2 - bonus);
+    const defended = advanceRedHeart({ ...profile, expedition }, 'heart-defend').profile.expedition;
+    assert.equal(defended.health, 10 + bonus);
+  }
+});
+
 test('player status resistance uses effective attributes locked at departure', () => {
   const day = '2026-12-28';
   for (const [court, attribute, kind, strikeRound] of [

@@ -92,12 +92,11 @@ const playerConditions = {
 };
 const strikeConditions = { [butterflySeal]: 'curse', [undertowStrike]: 'poison', [shieldRush]: 'fear' };
 
-function conditionFromStrike(expedition, profile, strike, warded) {
+function conditionFromStrike(strike, warded, readAttribute) {
   const kind = strikeConditions[strike];
   if (!kind) return;
   const { name, attribute, counter, effect } = playerConditions[kind];
-  // A trip opened before these bonuses existed can still read its locked attributes and gear.
-  const score = expedition.bonuses?.[attribute] ?? (profile ? character(profile).values[attribute] : 10);
+  const score = readAttribute(attribute);
   const turns = Math.max(0, playerConditionTurns - Math.floor((score - 10) / 6));
   return { kind, name, attribute: attributes[attribute], counter, effect, warded, score, turns, baseTurns: playerConditionTurns };
 }
@@ -117,6 +116,12 @@ function combatEnemy(expedition) {
 
 export function combatTurn(expedition, profile) {
   const enemy = combatEnemy(expedition);
+  // Earlier trips can still read their attributes because equipment and allocation are locked during expeditions.
+  let legacyValues;
+  const readAttribute = key => expedition.bonuses?.[key] ?? (profile ? (legacyValues ??= character(profile).values)[key] : 10);
+  const agility = readAttribute('agility');
+  const vitality = readAttribute('vitality');
+  const defenseBonus = Math.min(2, Math.floor((vitality - 10) / 6));
   // Interruption skips a strike, while a delayed strike repeats its place in the enemy's cycle.
   const move = expedition.round + Number(Boolean(expedition.interrupted)) - Number(Boolean(expedition.strikeDelayed));
   const round = move % 3;
@@ -147,8 +152,8 @@ export function combatTurn(expedition, profile) {
   const finalWave = battle && battle.wave === battle.waves.length - 1;
   const boss = Boolean(finalWave && isBossEncounter(expedition));
   const control = companionControlEffect(expedition.control, boss);
-  const incomingCondition = boss && round !== 2 ? conditionFromStrike(expedition, profile, strike.name,
-    Boolean(exposed || tethered || formationBroken)) : undefined;
+  const incomingCondition = boss && round !== 2 ? conditionFromStrike(strike.name,
+    Boolean(exposed || tethered || formationBroken), readAttribute) : undefined;
   // Published boss damage already includes the ordinary final-wave multiplier.
   let damageFactor = 1;
   if (finalWave) {
@@ -156,10 +161,12 @@ export function combatTurn(expedition, profile) {
     if (expedition.supported) damageFactor /= bossAttackMultiplier;
   }
   const strikeDamage = controlledDamage(Math.floor(incoming.damage * damageFactor), control);
-  const strikeGuarded = controlledDamage(Math.floor(incoming.guarded * damageFactor), control);
+  const guardedDamage = raw => Math.max(0, controlledDamage(Math.floor(raw * damageFactor), control) - defenseBonus);
+  const strikeGuarded = guardedDamage(incoming.guarded);
   const strikeDue = round === 1 && !tethered;
   const damage = strikeDue ? strikeDamage : 0;
   const guarded = strikeDue ? strikeGuarded : 0;
+  const canEvade = damage > 0 && agility >= 16 && !expedition.evaded;
   let impact = `${strike.name}將造成 ${strikeDamage} 點傷害，防禦可降至 ${strikeGuarded} 點。`;
   if (control?.mode === 'delay') impact = `${strike.name}會因減速延後一回合。`;
   if (control?.mode === 'miss') impact = `${strike.name}會因致盲落空。`;
@@ -171,7 +178,7 @@ export function combatTurn(expedition, profile) {
   if (exposesSeal) {
     const { damage, guarded } = strike.whenExposed;
     const sealDamage = controlledDamage(Math.floor(damage * damageFactor), control);
-    const sealGuarded = controlledDamage(Math.floor(guarded * damageFactor), control);
+    const sealGuarded = guardedDamage(guarded);
     warning += `命中真身可讓封印降至 ${sealDamage} 點傷害，防禦後剩 ${sealGuarded} 點。`;
   }
   const intent = [
@@ -181,7 +188,7 @@ export function combatTurn(expedition, profile) {
   ][round];
   return { enemy, attack, damage, guarded, intent, canInterrupt, canBreakFormation, formation, formationBroken,
     shielded, tide, canTether, tethered, mirrorSide, exposesSeal, reflectsAttack, strikeName: strike.name, strikeDue, boss,
-    control, curseBonus, incomingCondition, playerCondition: playerCondition && {
+    control, curseBonus, canEvade, agility, vitality, defenseBonus, incomingCondition, playerCondition: playerCondition && {
       ...playerConditions[playerCondition.kind], ...playerCondition
     } };
 }
@@ -257,9 +264,11 @@ function fight(profile, expedition, action, day) {
   const rigging = action === 'heart-rig-tether';
   const countering = action === 'heart-guard-counter';
   const defending = action === 'heart-defend' || countering;
+  const evading = action === 'heart-evade';
   const tethering = action === 'heart-tether' || rigging;
   const mirrorTarget = action.startsWith('heart-mirror-') ? action.slice('heart-mirror-'.length) : undefined;
   if ((rigging || countering) && availableProfessionResponse(profile, expedition, turn)?.action !== action) return null;
+  if (evading && !turn.canEvade) return { notice: '敏捷達 16 且敵方即將出招時，每趟可閃避一次。' };
   if (interrupting && !turn.canInterrupt) return { notice: '這回合沒有可以打斷的蓄力，請看守衛意圖。' };
   if (breakingFormation && !turn.canBreakFormation) return { notice: '這回合沒有破陣時機，請看守衛意圖。' };
   if (tethering && !turn.canTether) return { notice: '等倒懸回流的預警出現時再繫纜繩。' };
@@ -300,6 +309,9 @@ function fight(profile, expedition, action, day) {
       break;
     case 'heart-defend':
       detail = '你護住要害。';
+      break;
+    case 'heart-evade':
+      detail = '你側身讓出一步。';
       break;
     case 'heart-guard-counter':
       hit = turn.attack;
@@ -398,7 +410,7 @@ function fight(profile, expedition, action, day) {
   if (spentControl?.mode === 'reduce') {
     detail += `${enemy.name}的${turn.strikeName}因恐懼降低威力（傷害 −${spentControl.reduction}，最低 0）。`;
   }
-  const incoming = defending ? enemyTurn.guarded : enemyTurn.damage;
+  const incoming = evading ? 0 : defending ? enemyTurn.guarded : enemyTurn.damage;
   const unshieldedDamage = enemyHealth === 0 ? 0 : Math.max(0, incoming - (assist?.guard ?? 0));
   const shield = assist?.shield ?? expedition.shield;
   const absorbed = Math.min(shield?.capacity ?? 0, unshieldedDamage);
@@ -410,6 +422,7 @@ function fight(profile, expedition, action, day) {
   else if (remainingShield?.turns === 0) detail += '護盾已到期。';
   health = Math.max(0, health - damage - reflected);
   if (damage) detail += `${enemy.name}的${turn.strikeName}造成 ${damage} 點傷害。`;
+  else if (evading && enemyHealth) detail += `你避開了${turn.strikeName}。`;
   else if (enemyHealth && enemyTurn.damage && defending && !absorbed) detail += `你擋下了${enemy.name}的${turn.strikeName}。`;
   else if (enemyHealth && turn.tethered) detail += `纜繩拉緊，你穩住腳步，避開了${turn.strikeName}。`;
   let playerCondition;
@@ -435,6 +448,7 @@ function fight(profile, expedition, action, day) {
     ...(assist && { assist: assist.name }),
     ...(interrupting && { interrupted: true }),
     ...(breakingFormation && { formationBroken: true }),
+    ...(evading && enemyHealth && { evaded: true }),
     ...((rigging || countering) && { professionResponse: action }),
     health, enemyHealth, round: expedition.round + 1, detail } };
   if (control && !spentControl && enemyHealth) next.expedition.control = control;
@@ -550,6 +564,7 @@ export function advanceRedHeart(profile, action, day, tariff = prices, random = 
       return { notice: `${discoveries[room.room].retry}\n-# 看看通行線索，還可以再試一次。` };
     case 'heart-attack':
     case 'heart-defend':
+    case 'heart-evade':
     case 'heart-interrupt':
     case 'heart-break-formation':
     case 'heart-tether':

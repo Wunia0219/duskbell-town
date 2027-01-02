@@ -212,6 +212,7 @@ function expeditionScene(profile, day, page, tariff) {
         const { name, effect, turns } = turn.playerCondition;
         lines.push(`**你的${name}**　${effect}，剩 ${turns} 回合。`);
       }
+      if (turn.defenseBonus) lines.push(`**體質防護**　體質 ${turn.vitality}，防禦時額外減少 ${turn.defenseBonus} 點招式傷害。`);
       if (expedition.shield) {
         const { capacity, turns } = expedition.shield;
         lines.push(`**護盾**　還能吸收 ${capacity} 點敵方招式傷害，剩 ${turns} 回合。`);
@@ -232,6 +233,10 @@ function expeditionScene(profile, day, page, tariff) {
       const actions = mirrorSide ? [['heart-mirror-left', '攻擊左鏡'], ['heart-mirror-right', '攻擊右鏡']] :
         [['heart-attack', '攻擊']];
       actions.push(['heart-defend', '防禦']);
+      if (turn.canEvade) {
+        actions.push(['heart-evade', '側身閃避']);
+        lines.push(`敏捷 ${turn.agility} 可閃避這次招式，每趟一次。`);
+      }
       if (canInterrupt) actions.push(['heart-interrupt', '打斷蓄力']);
       if (canBreakFormation) actions.push(['heart-break-formation', '破陣']);
       if (canTether) actions.push(['heart-tether', '繫上纜繩']);

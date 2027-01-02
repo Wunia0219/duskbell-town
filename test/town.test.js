@@ -2233,6 +2233,74 @@ test('a private diamond boss distinguishes mirrors, reflects attacks and keeps a
   assert.deepEqual(read(), victory);
 });
 
+test('a legacy fight previews vitality defense and keeps one agility dodge across 05:00', async t => {
+  const directory = mkdtempSync(join(tmpdir(), 'duskbell-traveler-defense-'));
+  const file = join(directory, 'test.sqlite');
+  let now = Date.parse('2026-12-27T04:59:59.999+08:00');
+  let game = openGame(file, () => now, () => 0.9);
+  t.after(() => {
+    game.close();
+    rmSync(directory, { recursive: true });
+  });
+  const read = (player = '42') => game.read(player);
+  const interact = (event = input, player = '42') => respond({ ...event, user: { id: player } }, app, scope, game);
+  const control = (card, label) => card.components.flatMap(row => row.components).find(item => item.label === label);
+  const click = (card, label) => {
+    const item = control(card, label);
+    assert.ok(item, label);
+    return { ...button, customId: item.custom_id };
+  };
+  const press = (card, label, player = '42') => interact(click(card, label), player);
+  const old = new Map();
+  for (const [player, agility, vitality] of [['42', 6, 6], ['43', 5, 12]]) {
+    completeTutorial(game, player);
+    for (const action of ['heart-enter-diamond', 'heart-fight']) assert.ok(game.apply(player, read(player).version, action).receipt);
+    const { profile } = read(player);
+    const { expedition } = profile;
+    profile.attributes = { agility, vitality };
+    delete expedition.bonuses.agility;
+    delete expedition.bonuses.vitality;
+    Object.assign(expedition, { battle: { ...expedition.battle, wave: 2 }, round: 4, enemyHealth: 20 });
+    old.set(player, profile);
+  }
+  game.close();
+  const db = new DatabaseSync(file);
+  const save = db.prepare('UPDATE saves SET profile = ? WHERE player = ?');
+  for (const [player, profile] of old) save.run(JSON.stringify(profile), player);
+  db.close();
+  const resume = () => openGame(file, () => now, () => assert.fail('resuming combat must not draw again'));
+  game = resume();
+  const slower = await interact(input, '43');
+  assert.match(slower.content, /蝶頁封印將造成 10 點傷害，防禦可降至 3 點/);
+  assert.equal(control(slower, '側身閃避'), undefined);
+  assert.equal(game.apply('43', read('43').version, 'heart-evade').receipt, undefined);
+  await press(slower, '防禦', '43');
+  assert.equal(read('43').profile.expedition.health, 9);
+  assert.deepEqual(read('43').profile.expedition.playerCondition, { kind: 'curse', turns: 2 });
+
+  const ready = await interact();
+  assert.match(ready.content, /體質 16，防禦時額外減少 1 點[\s\S]*敏捷 16 可閃避這次招式/);
+  const evade = click(ready, '側身閃避');
+  const dodged = await interact(evade);
+  assert.match(dodged.content, /避開了蝶頁封印/);
+  const settled = read();
+  assert.equal(settled.profile.expedition.health, 12);
+  assert.equal(settled.profile.expedition.evaded, true);
+  assert.equal(settled.profile.expedition.playerCondition, undefined);
+  game.close();
+  now++;
+  game = resume();
+  const nextDay = read();
+  assert.match((await interact(evade)).content, /已處理/);
+  assert.deepEqual(read(), nextDay);
+  let card = await interact();
+  for (let i = 0; i < 2; i++) card = await press(card, '防禦');
+  assert.match(card.content, /反照墨刃將造成 8 點傷害，防禦可降至 1 點/);
+  assert.equal(control(card, '側身閃避'), undefined);
+  await press(card, '防禦');
+  assert.equal(read().profile.expedition.health, 11);
+});
+
 for (const [court, kind, name, attribute, stat, strike, guarded, warningRound, firstAttack] of [
   ['diamond', 'curse', '詛咒', 'will', '意志', '蝶頁封印', 5, 3, 3],
   ['club', 'poison', '中毒', 'vitality', '體質', '倒懸回流', 6, 3, 7],
@@ -2295,7 +2363,7 @@ for (const [court, kind, name, attribute, stat, strike, guarded, warningRound, f
       const warned = await interact(click(preview, '防禦'), player);
       const defended = click(warned, '防禦');
       const resolved = await interact(defended, player);
-      assert.equal(read(player).profile.expedition.health, 12 - guarded);
+      assert.equal(read(player).profile.expedition.health, 12 - guarded + (attribute === 'vitality' ? (score - 10) / 6 : 0));
       assert.deepEqual(read(player).profile.expedition.playerCondition, turns ? { kind, turns } : undefined);
       if (turns) assert.match(resolved.content, new RegExp(`你的${name}.*剩 ${turns} 回合`));
       else assert.match(resolved.content, new RegExp(`${stat}完全抵抗了${name}`));
