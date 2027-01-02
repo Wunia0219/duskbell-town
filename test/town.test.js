@@ -2233,6 +2233,70 @@ test('a private diamond boss distinguishes mirrors, reflects attacks and keeps a
   assert.deepEqual(read(), victory);
 });
 
+for (const [court, stat, action, label, finding, bypass] of [
+  ['heart', 'strength', 'heart-pry', '【力量】撬開檢修蓋', '卡榫每響三聲才鬆一次', '等第三聲喀噠'],
+  ['diamond', 'intellect', 'heart-decode', '【智力】讀懂架號暗記', '留下藍線的架格', '把書放進藍線那格']
+]) {
+  test(`${stat} offers a peaceful clue in its room and records a replayable response from legacy attributes`, async t => {
+    const directory = mkdtempSync(join(tmpdir(), `duskbell-investigation-${stat}-`));
+    const file = join(directory, 'test.sqlite');
+    let now = Date.parse('2026-12-27T04:59:59.999+08:00');
+    let game = openGame(file, () => now, () => 0.5);
+    t.after(() => {
+      game.close();
+      rmSync(directory, { recursive: true });
+    });
+    const read = (player = '42') => game.read(player);
+    const interact = (event = input, player = '42') => respond({ ...event, user: { id: player } }, app, scope, game);
+    const control = (card, text) => card.components.flatMap(row => row.components).find(item => item.label?.startsWith(text));
+    const click = (card, text) => {
+      const item = control(card, text);
+      assert.ok(item, text);
+      return { ...button, customId: item.custom_id };
+    };
+    const old = new Map();
+    for (const [player, points] of [['42', 6], ['43', 5]]) {
+      completeTutorial(game, player);
+      const entry = court === 'heart' ? 'heart-enter' : `heart-enter-${court}`;
+      for (const step of [entry, 'heart-investigate']) assert.ok(game.apply(player, read(player).version, step).receipt);
+      const { profile } = read(player);
+      profile.attributes = { [stat]: points };
+      profile.profession = 'detective';
+      profile.purseCase = { closedDay: read(player).day };
+      delete profile.expedition.bonuses[stat];
+      profile.expedition.bonuses.negotiate = true;
+      old.set(player, profile);
+    }
+    game.close();
+    const db = new DatabaseSync(file);
+    const save = db.prepare('UPDATE saves SET profile = ? WHERE player = ?');
+    for (const [player, profile] of old) save.run(JSON.stringify(profile), player);
+    db.close();
+    const resume = () => openGame(file, () => now, () => assert.fail('resuming an existing investigation must not draw again'));
+    game = resume();
+    assert.equal(control(await interact(input, '43'), label), undefined);
+    assert.equal(game.apply('43', read('43').version, action).receipt, undefined);
+    const preview = await interact();
+    assert.ok(control(preview, '【偵探】核對線索'));
+    assert.ok(control(preview, '向守衛打聽通行方法'));
+    const choose = click(preview, label);
+    const clue = await interact(choose);
+    assert.match(clue.content, new RegExp(finding));
+    assert.equal(read().profile.expedition.attributeResponse, action);
+    assert.equal(read().profile.expedition.observed, true);
+    game.close();
+    now++;
+    game = resume();
+    const pending = read();
+    assert.match((await interact(choose)).content, /已處理/);
+    assert.deepEqual(read(), pending);
+    const done = await interact(click(await interact(), bypass));
+    assert.match(done.content, /普通材料 2 份/);
+    assert.equal(read().profile.expedition.result, 'success');
+    assert.equal(courtProgress(read().profile, court).research, courtProgress(pending.profile, court).research + 1);
+  });
+}
+
 test('a legacy fight previews vitality defense and keeps one agility dodge across 05:00', async t => {
   const directory = mkdtempSync(join(tmpdir(), 'duskbell-traveler-defense-'));
   const file = join(directory, 'test.sqlite');

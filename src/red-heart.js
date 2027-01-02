@@ -2,7 +2,7 @@ import { activeExpedition, change, chargeDeparture, prices } from './first-night
 import { nextRedHeartAct, redHeartActs } from './red-heart-story.js';
 import { courts, courtProgress, roomFor } from './courts.js';
 import { collect, rollRelics } from './relics.js';
-import { discoveries } from './investigation.js';
+import { attributeResponse, discoveries } from './investigation.js';
 import { accompany, availableSkills } from './companions.js';
 import { companions } from './companion-stories.js';
 import { attributes, awardOutfitting, character, expeditionBonuses } from './character.js';
@@ -547,6 +547,12 @@ export function advanceRedHeart(profile, action, day, tariff = prices, random = 
       const response = availableProfessionResponse(profile, expedition);
       if (response?.action !== action) return null;
       return change({ ...profile, expedition: { ...expedition, observed: true, professionResponse: action } }, response.label);
+    }
+    case 'heart-pry':
+    case 'heart-decode': {
+      const response = attributeResponse(profile, expedition);
+      if (expedition.observed || response?.action !== action) return null;
+      return change({ ...profile, expedition: { ...expedition, observed: true, attributeResponse: action } }, response.label);
     }
     case 'heart-investigate':
       if (expedition.phase !== 'approach') return null;

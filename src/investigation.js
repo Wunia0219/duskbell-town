@@ -1,3 +1,26 @@
+import { character } from './character.js';
+import { roomFor } from './courts.js';
+
+const attributeClues = {
+  紅心工坊: { action: 'heart-pry', attribute: 'strength', label: '【力量】撬開檢修蓋',
+    finding: '檢修蓋下的卡榫每響三聲才鬆一次。等第三聲落下再推維修門。' },
+  試冠廳: { action: 'heart-pry', attribute: 'strength', label: '【力量】抬起冠架底座',
+    finding: '底座下卡著一枚秤砣。把冠架推到工匠秤，才能依原來的刻線移開。' },
+  無字藏書閣: { action: 'heart-decode', attribute: 'intellect', label: '【智力】讀懂架號暗記',
+    finding: '架號用書脊線的顏色編排。留下藍線的架格與這本書的暗記相符。' },
+  蝶標室: { action: 'heart-decode', attribute: 'intellect', label: '【智力】解讀門上的刻度',
+    finding: '刻度表示還要往回一格。快蝶再拍一次翅，鐘就會走到整點。' }
+};
+
+export function attributeResponse(profile, expedition) {
+  if (expedition.phase !== 'investigate') return;
+  const response = attributeClues[roomFor(expedition).room];
+  if (!response) return;
+  if (expedition.observed) return expedition.attributeResponse === response.action ? response : undefined;
+  const score = expedition.bonuses?.[response.attribute] ?? character(profile).values[response.attribute];
+  if (score >= 16) return response;
+}
+
 // A failed attempt leaves the room intact. The second line is shown only after
 // a successful investigation, including when reopening the most recent result.
 export const discoveries = {

@@ -23,7 +23,7 @@ import { crownClueResearch, crownResearch, nextRedHeartAct, redHeartActs,
   redHeartResearchCap } from './red-heart-story.js';
 import { canDine, courts, courtProgress, hasFourCrowns, hasStorybook, roomFor } from './courts.js';
 import { alternateEndings, branches } from './alternate-endings.js';
-import { discoveries } from './investigation.js';
+import { attributeResponse, discoveries } from './investigation.js';
 import { confirmBlackMarket, confirmPurseTheft, confirmSealVerdict, purseInquiryScene, purseRevisitScene, residentScene } from './residents.js';
 import { companions } from './companion-stories.js';
 import { availableSkills, companionScene, isPetTalk } from './companions.js';
@@ -166,7 +166,8 @@ function expeditionScene(profile, day, page, tariff) {
       }
       return { lines, expedition, actions, mirrorAvailable };
     }
-    case 'investigate':
+    case 'investigate': {
+      const attribute = attributeResponse(profile, expedition);
       if (!expedition.observed) {
         lines.push(room.search);
         const label = room.observeLabel ?? (room === redHeartActs[0] ? '觀察停擺順序' : '查閱通行線索');
@@ -174,9 +175,11 @@ function expeditionScene(profile, day, page, tariff) {
         if (expedition.bonuses?.negotiate) actions.push(['heart-negotiate', '向守衛打聽通行方法']);
         const response = availableProfessionResponse(profile, expedition);
         if (response) actions.push([response.action, response.label]);
+        if (attribute) actions.push([attribute.action, attribute.label]);
         return { lines, expedition, actions };
       }
       lines.push(room.search, `> **線索**　${room.clue}`);
+      if (attribute) lines.push(`**屬性調查**　${attribute.finding}`);
       if (expedition.professionResponse === 'heart-deduce') lines.push(`**偵探筆記**　「${room.decoy}」與現場線索對不上。`);
       else if (expedition.professionResponse === 'heart-audit-invitation') {
         lines.push('**名冊覆核**　騎士指著補登欄。「第十三席是後補的，位子留著。少的是椅子。」');
@@ -185,6 +188,7 @@ function expeditionScene(profile, day, page, tariff) {
       const answers = [['heart-door', room.bypass], ['heart-wrong', room.decoy]];
       if (expedition.act % 2 === 0) answers.reverse();
       return { lines, expedition, actions: answers };
+    }
     case 'fight': {
       const turn = combatTurn(expedition, profile);
       const { enemy, intent, canInterrupt, canBreakFormation, formation, formationBroken, shielded, tide, canTether,
@@ -849,6 +853,7 @@ export function renderCard(player, state, page = 'home', history = [], preview) 
     lines.push(...adventure.lines);
     const options = adventure.actions.map(([action, label]) => button(action, label));
     if (run?.phase === 'investigate' && options.some(item => item.label.length > 7)) {
+      if (options.length > 3) components.push(row(...options.splice(0, 2)));
       components.push(...options.map(item => row(item)));
     } else if (run?.phase === 'fight') {
       const supplies = adventure.supplies.map(([action, label]) => button(action, label));
