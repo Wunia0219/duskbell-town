@@ -2538,6 +2538,64 @@ test('an old boss trip can preview, decline or choose a supported mirror duel an
   assert.equal(read().profile.title, '紅心鏡戰首勝');
 });
 
+for (const [key, shop, goods, price, timestamp, story] of [
+  ['ferry', '巡迴商人', { bread: 2, torch: 1 }, 9, '2026-12-26T04:59:59.999+08:00',
+    ['life-fish', 'walk-quay-boot-0', 'walk-quay-parcel-0']],
+  ['blue', '神祕商店', { torch: 3 }, 7, '2026-12-28T04:59:59.999+08:00', [
+    'life-fish', 'note-line-0', 'heart-enter-club', 'heart-investigate', 'heart-observe', 'heart-door',
+    'walk-quay-boot-0', 'walk-quay-parcel-0', 'walk-quay-mist-0', 'walk-quay-bottle-0', 'walk-quay-landing-0', 'walk-quay-dry-0'
+  ]]
+]) {
+  test(`${key} supplies open after their town event and settle only once on a confirmed day`, async t => {
+    const directory = mkdtempSync(join(tmpdir(), `duskbell-shop-${key}-`));
+    const file = join(directory, 'test.sqlite');
+    let now = Date.parse(timestamp);
+    let game = openGame(file, () => now, () => 0.5);
+    t.after(() => {
+      game.close();
+      rmSync(directory, { recursive: true });
+    });
+    const read = () => game.read('42');
+    const interact = event => respond(event, app, scope, game);
+    const control = (card, label) => card.components.flatMap(row => row.components).find(item => item.label?.startsWith(label));
+    const click = (card, label) => {
+      const item = control(card, label);
+      assert.ok(item, label);
+      return { ...button, customId: item.custom_id };
+    };
+    const market = async () => interact(click(await interact(input), '去市集'));
+    completeTutorial(game);
+    assert.equal(control(await market(), shop), undefined);
+    assert.equal(game.apply('42', read().version, `shop-buy-${key}`, read().day).receipt, undefined);
+    for (const action of story) assert.ok(game.apply('42', read().version, action).receipt, action);
+    const shopCard = await interact(click(await market(), shop));
+    assert.match(shopCard.content, new RegExp(`${shop}[\\s\\S]*共 ${price} 銀。每個開店日限購一組`));
+    const purchase = click(shopCard, '買');
+    assert.equal(await interact({ ...purchase, user: { id: '84' } }), undefined);
+    const before = read();
+    const bought = await interact(purchase);
+    const after = read();
+    assert.match(bought.content, /今天已買過這組補給/);
+    const receipt = bought.content.match(/收據 #\d+/)?.[0];
+    assert.ok(receipt);
+    const inventory = Object.fromEntries(Object.entries(goods).map(([item, count]) => [item, before.profile[item] + count]));
+    assert.deepEqual(after.profile, { ...before.profile, ...inventory,
+      balance: before.profile.balance - price, eventShopOrders: { [key]: before.day } });
+    assert.equal(game.apply('42', after.version, `shop-buy-${key}`, after.day).receipt, undefined);
+    game.close();
+    now++;
+    game = openGame(file, () => now);
+    const nextDay = read();
+    assert.notEqual(nextDay.day, after.day);
+    assert.equal((await interact(purchase)).content.match(/收據 #\d+/)?.[0], receipt);
+    assert.deepEqual(read(), nextDay);
+    assert.match(game.apply('42', nextDay.version, `shop-buy-${key}`, after.day).notice, /攤位已換日/);
+    if (key === 'blue') assert.equal(control(await market(), shop), undefined);
+    else assert.ok(control(await market(), shop));
+    assert.deepEqual(read(), nextDay);
+  });
+}
+
 test('the smith shows unlocked gear options and applies free fitting only once', async t => {
   const directory = mkdtempSync(join(tmpdir(), 'duskbell-smith-'));
   const file = join(directory, 'test.sqlite');

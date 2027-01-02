@@ -3,7 +3,7 @@ import {
   activeExpedition, avatars, clues, dailyTrips, masks, origins, prices, residence, tripsUsed
 } from './first-night.js';
 import { dailyLifeActions, lifeJobs, lifeProducts, lifeState, masteryLimit } from './life.js';
-import { isMarketSale } from './market.js';
+import { eventShop, eventShopPages, eventShopPurchase, isMarketSale, openEventShops } from './market.js';
 import { exchangeScene } from './exchange.js';
 import { newsScene } from './gazette.js';
 import { boboCautionLine, guildLines, ticketTheaterLines } from './faction-standing.js';
@@ -332,7 +332,7 @@ function journal(profile, page) {
 }
 
 export function actionUsesDay(action) {
-  return isMarketSale(action) || isPetTalk(action) || action === confirmBlackMarket || action === confirmPurseTheft ||
+  return isMarketSale(action) || eventShopPurchase.test(action) || isPetTalk(action) || action === confirmBlackMarket || action === confirmPurseTheft ||
     action === confirmSealVerdict || action === confirmHoneyDisguise || action === confirmHoneyVerdict ||
     cargoActionUsesDay(action) || ticketOrderActionUsesDay(action) || guildLedgerActionUsesDay(action) ||
     propRoomActionUsesDay(action) || lanternReportActionUsesDay(action) ||
@@ -515,8 +515,22 @@ export function renderCard(player, state, page = 'home', history = [], preview) 
     }
     components.push(row(secondary('honey', '劇院貨單'), secondary('exchange', '金牙行情'),
       secondary('forge', '鐵匠鋪'), secondary('appraiser-heart', '古物商')));
+    const visitors = openEventShops(profile, day);
+    if (visitors.length) components.push(row(...visitors.map(([action, label]) => secondary(action, label))));
     components.push(row(button('produce', '賣生活產物'), secondary('housing', '住宅'),
       secondary('home', '回到城鎮'), secondary('bag', '角色與背包')));
+  } else if (inTown && eventShopPages.test(page)) {
+    const [, key] = eventShopPages.exec(page);
+    const shop = eventShop(profile, key, day);
+    lines.push(`### ${shop.name}`);
+    if (shop.open) {
+      lines.push(shop.opening, `**${shop.offer}**　${shop.contents}，共 ${shop.price} 銀。每個開店日限購一組。`);
+      if (shop.purchased) lines.push('今天已買過這組補給。');
+      else if (profile.balance < shop.price) lines.push('今天的銀幣不夠買這組補給。');
+      else components.push(row(button(`shop-buy-${key}`, `買${shop.offer} · −${shop.price} 銀`)));
+    } else if (shop.known) lines.push(`下次開店　${shop.schedule}，依遊戲日台灣時間 05:00 換日。`);
+    else lines.push('這個攤位還沒在你的市集出現。');
+    components.push(row(secondary('market', '回市集'), secondary('home', '回到城鎮')));
   } else if (page === 'forge' && inTown) {
     const { gear } = character(profile);
     lines.push('### 市集鐵匠鋪', '可免費調整已取得的裝備。研究進度會提升各陵裝備的品階。');

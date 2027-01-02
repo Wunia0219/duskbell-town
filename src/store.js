@@ -1,7 +1,7 @@
 import { DatabaseSync } from 'node:sqlite';
 import { advance, gameDay } from './first-night.js';
 import { advanceLife } from './life.js';
-import { isMarketSale, marketQuote, tariffFor } from './market.js';
+import { buyEventSupplies, eventShopPurchase, isMarketSale, marketQuote, tariffFor } from './market.js';
 import { advanceRedHeart } from './red-heart.js';
 import { advanceStory } from './courts.js';
 import { advanceCase } from './residents.js';
@@ -25,6 +25,8 @@ import { restoreBattleRecord } from './battle-recovery.js';
 import { reconcileFactionStanding } from './faction-standing.js';
 
 function advanceGame({ profile, day, quote, tariff }, action, value, random, board) {
+  const eventOrder = eventShopPurchase.exec(action);
+  if (eventOrder) return buyEventSupplies(profile, eventOrder[1], day, value);
   if (action.startsWith('trade-')) return orderDetails(profile, board(), action);
   if (action.startsWith('news-')) return advanceNews(profile, action, day, tariff, board().issue);
   if (action.startsWith('cottage-')) return setReminder(profile, action);

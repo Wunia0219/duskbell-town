@@ -24,6 +24,7 @@ import { unlockedNotes } from './field-notes.js';
 import { activeExpedition, avatars } from './first-night.js';
 import { contracts, orderPattern, reminderPattern } from './exchange.js';
 import { newsAction } from './gazette.js';
+import { eventShopPurchase } from './market.js';
 import { actionUsesDay, cardPrefix, renderCard } from './town-card.js';
 
 export function readScope(env) {
@@ -84,6 +85,8 @@ pages.add('trail');
 pages.add('shelf');
 pages.add('mirror');
 pages.add('forge');
+pages.add('shop-ferry');
+pages.add('shop-blue');
 for (const key of Object.keys(encounters)) pages.add(`chronicle-${key}`);
 for (const key of Object.keys(districts)) pages.add(`street-${key}`);
 for (const key of Object.keys(chapters)) pages.add(`marks-${key}`);
@@ -209,6 +212,7 @@ export async function respond(interaction, appId, { guildId, channelId }, game) 
       !action?.startsWith('build-') && !action?.startsWith('note-') && !action?.startsWith('honey-') && !action?.startsWith('cargo-') &&
       !action?.startsWith('guild-') && !action?.startsWith('prop-room-') && !action?.startsWith('lantern-report-') &&
       !action?.startsWith('ticket-order-') &&
+      !eventShopPurchase.test(action) &&
       !/^title-[a-z]+-off$/.test(action) &&
       !/^house-upgrade-[2-5]$/.test(action)) return;
   } else if (interaction.isStringSelectMenu() && /^entries-[a-z]+$/.test(action)) {
@@ -318,6 +322,8 @@ export async function respond(interaction, appId, { guildId, channelId }, game) 
   if (action.startsWith('title-') && Object.hasOwn(chapters, action.split('-')[1])) page = `marks-${action.split('-')[1]}`;
   if (action.startsWith('wish-')) page = `album-${action.split('-')[1]}`;
   if (marketActions.has(action)) page = 'market';
+  const eventOrder = eventShopPurchase.exec(action);
+  if (eventOrder) page = `shop-${eventOrder[1]}`;
   if (action.startsWith('heart-enter') && !result.receipt) page = action === 'heart-enter' ? 'red-heart' : action.replace('heart-enter-', 'visit-');
   if (action.startsWith('life-')) page = action.startsWith('life-sell-') ? 'produce' : 'life';
   if (action.startsWith('house-')) page = 'housing';
