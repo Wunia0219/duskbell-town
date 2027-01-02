@@ -3715,6 +3715,83 @@ test('an old private quote refreshes at 05:00 before the sale and shows the cott
   assert.equal(findButton(housing, '確認入住溫馨小屋 · 1,000 銀'), undefined);
 });
 
+test('deep work previews a full same-day batch, expires at 05:00 and settles one replayable sale', async t => {
+  const directory = mkdtempSync(join(tmpdir(), 'duskbell-deep-work-'));
+  const file = join(directory, 'test.sqlite');
+  let now = Date.parse('2026-12-27T04:59:59.999+08:00');
+  let game = openGame(file, () => now, () => 0.5);
+  t.after(() => {
+    game.close();
+    rmSync(directory, { recursive: true });
+  });
+  completeTutorial(game);
+  completeTutorial(game, '43');
+  const read = () => game.read('42');
+  const apply = action => {
+    const result = game.apply('42', read().version, action, read().day);
+    assert.ok(result.receipt, action);
+    return result;
+  };
+  const interact = event => respond(event, app, scope, game);
+  const control = (card, label) => card.components.flatMap(row => row.components).find(item => item.label?.startsWith(label));
+  const click = (card, label) => {
+    const item = control(card, label);
+    assert.ok(item, label);
+    return { ...button, customId: item.custom_id };
+  };
+  const life = async () => interact(click(await interact(input), '生活'));
+  const view = '查看整批出售';
+  const confirm = '確認整批出售';
+  apply('life-gather');
+  apply('life-fish');
+  assert.equal(control(await life(), view), undefined);
+  apply('life-fish');
+  let card = await interact(click(await life(), view));
+  assert.match(card.content, /增加 30%/);
+  assert.match(card.content, /今天的王陵趟次將用完.*明早 05:00 可再追查心願/);
+  const expired = click(card, confirm);
+  const old = read();
+  game.close();
+  now++;
+  game = openGame(file, () => now, () => 0.5);
+  assert.match((await interact(expired)).content, /確認卡已跨日/);
+  assert.deepEqual(read().profile, old.profile);
+  assert.equal(control(await life(), view), undefined);
+
+  for (const action of ['life-gather', 'life-fish', 'life-craft']) apply(action);
+  const before = read();
+  card = await interact(click(await life(), view));
+  const total = Math.round((before.quote.herbs + before.quote.fish + before.quote.salve) * 1.3);
+  assert.match(card.content, /今天還有 1 趟可出發，可以繼續追查心願/);
+  assert.match(card.content, /取得角色經驗 18，計入 1 次經濟進度/);
+  assert.match(card.content, new RegExp(`實收 \\*\\*${total} 銀\\*\\*`));
+  const regular = await interact(click(card, '返回一般出售'));
+  assert.ok(control(regular, '賣雲岸小魚 1 尾'));
+  assert.deepEqual(read(), before);
+  const confirmEvent = click(card, confirm);
+  assert.equal(await interact({ ...confirmEvent, user: { id: '43' } }), undefined);
+  const result = await interact(confirmEvent);
+  assert.match(result.content, /深度作業整批出售/);
+  const settled = read();
+  assert.equal(settled.profile.balance, before.profile.balance + total);
+  assert.equal(settled.profile.experience, before.profile.experience + 18);
+  assert.deepEqual(settled.profile.life, { ...before.profile.life, stock: { herbs: 0, fish: 2, salve: 0 } });
+  assert.deepEqual(settled.profile.trips, { day: settled.day, count: 1 });
+  for (const key of ['materials', 'research', 'catalog', 'relics', 'successfulTrips', 'battleRecord', 'gear', 'firstVisits', 'mirrorWins', 'expedition']) {
+    assert.deepEqual(settled.profile[key], before.profile[key], key);
+  }
+  assert.equal(control(await life(), view), undefined);
+  game.close();
+  now += 86_400_000;
+  game = openGame(file, () => now, () => 0.5);
+  const later = read();
+  assert.match((await interact(confirmEvent)).content, /已處理/);
+  assert.deepEqual(read(), later);
+  assert.equal(game.receipts('42').filter(row => row.label.startsWith('深度作業')).length, 1);
+  const sold = apply('life-sell-fish-all');
+  assert.equal(sold.receipt.silver, 2 * later.quote.fish);
+});
+
 test('custom market quantities require a current price and produce one receipt for the selected amount', async t => {
   let now = Date.parse('2026-12-27T04:59:59.999+08:00');
   const game = openGame(':memory:', () => now, () => 0.5);

@@ -1,4 +1,4 @@
-import { activeExpedition, change } from './first-night.js';
+import { activeExpedition, change, dailyTrips, tripsUsed, useTripAllowance } from './first-night.js';
 import { experienceGain } from './progression.js';
 import { fishingLocationAction, recordCatch, returnFishingFloat } from './fishing.js';
 
@@ -23,6 +23,9 @@ const workshopItems = {
   stew: { name: '雲岸魚湯', unit: '碗' }, material: { name: '鍛造胚料（普通材料）', unit: '份' }
 };
 const ingredients = { ...lifeProducts, ...workshopItems };
+const batchPriceKeys = { material: 'material', ore: 'material', plant: 'material', stew: 'salve' };
+export const deepWorkSaleAction = /^life-deep-sell-([1-9][0-9]*)$/;
+export const deepWorkBonusPercent = 30;
 const workshopJobs = {
   vein: { job: 'gather', mastery: 100, label: '採集鐘樓礦脈', output: 'ore' },
   season: { job: 'gather', mastery: 200, label: '採集季節野菜', output: 'plant' },
@@ -56,6 +59,53 @@ export function lifeState(profile, day) {
     stock: saved?.stock ?? {}, mastery: saved?.mastery ?? {} };
 }
 
+function availableOutput(profile, item) {
+  return (item === 'material' ? profile.materials : profile.life?.stock?.[item]) ?? 0;
+}
+
+// Inventory is fungible, so ordinary uses take older units first. Keep the
+// remaining same-day quantities after any sale, recipe or combat item use.
+export function reconcileLifeBatch(profile, day) {
+  const batch = profile.lifeBatch;
+  if (batch?.day !== day || batch.sold) return profile;
+  const counts = Object.entries(batch.outputs);
+  const remaining = counts.map(([item, amount]) => [item, Math.min(amount, availableOutput(profile, item))]);
+  if (remaining.every(([, amount], index) => amount === counts[index][1])) return profile;
+  return { ...profile, lifeBatch: { ...batch, outputs: Object.fromEntries(remaining) } };
+}
+
+export function deepWorkOffer(profile, day, quote) {
+  if (profile?.stage !== 'complete' || activeExpedition(profile)) return;
+  const batch = profile.lifeBatch;
+  const left = dailyTrips - tripsUsed(profile, day);
+  if (left < 1 || batch?.day !== day || batch.sold || lifeState(profile, day).used !== dailyLifeActions) return;
+  const items = Object.entries(batch.outputs).filter(([, amount]) => amount > 0).map(([item, quantity]) => ({
+    item, ...ingredients[item], quantity, price: quote[batchPriceKeys[item] ?? item]
+  }));
+  if (items.reduce((sum, { quantity }) => sum + quantity, 0) !== dailyLifeActions ||
+      items.some(({ item, quantity }) => quantity > availableOutput(profile, item))) return;
+  const base = items.reduce((sum, { quantity, price }) => sum + quantity * price, 0);
+  return { items, base, total: Math.round(base * (100 + deepWorkBonusPercent) / 100),
+    experience: experienceGain(profile, day, 18), tripsLeft: left - 1 };
+}
+
+export function sellDeepWork(profile, day, quote, confirmedDay, confirmedTotal) {
+  if (confirmedDay !== day) return { notice: '整批出售的確認卡已跨日。請重新完成今天的生活作業並核對報價。' };
+  const offer = deepWorkOffer(profile, day, quote);
+  if (!offer) return { notice: '今天沒有可折抵的完整產物批次或王陵趟次。' };
+  if (confirmedTotal !== offer.total) return { notice: '整批收購報價已更新，請先核對新總額。' };
+  const { profile: usedTrip } = useTripAllowance(profile, day);
+  const stock = { ...profile.life.stock };
+  let materials = profile.materials;
+  for (const { item, quantity } of offer.items) {
+    if (item === 'material') materials -= quantity;
+    else stock[item] -= quantity;
+  }
+  return change({ ...usedTrip, materials, life: { ...profile.life, stock },
+    lifeBatch: { ...profile.lifeBatch, sold: true }, balance: profile.balance + offer.total },
+    `深度作業整批出售，折抵王陵 1 趟、經驗 +${offer.experience}`, offer.total);
+}
+
 function work(profile, life, jobId, { fishingSpot = 'shore', option } = {}) {
   if (!Object.hasOwn(lifeJobs, jobId)) return null;
   if (life.used >= dailyLifeActions) return { notice: '今日三次生活額度已用完。台灣時間 05:00 補滿三次。' };
@@ -83,10 +133,12 @@ function work(profile, life, jobId, { fishingSpot = 'shore', option } = {}) {
   const mastery = Math.min(previousMastery + 25, masteryLimit);
   const next = { ...life, stock, used: life.used + 1, mastery: { ...life.mastery, [jobId]: mastery } };
   const item = ingredients[output];
+  const batch = profile.lifeBatch?.day === life.day ? profile.lifeBatch.outputs : {};
+  const lifeBatch = { day: life.day, outputs: { ...batch, [output]: (batch[output] ?? 0) + 1 } };
   const name = output === 'plant' ? `${seasonalPlant(life.day)}（${item.name}）` : item.name;
   const gain = mastery - previousMastery;
   const label = `${job.name}完成，取得 1 ${item.unit}${name}${gain ? `，熟練 +${gain}` : ''}${fishing ? `　${fishing.note}` : ''}${foundDust ? '　另找到 1 撮星砂' : ''}`;
-  return change({ ...profile, life: next, ...(fishing && { fishing: fishing.journal }),
+  return change({ ...profile, life: next, lifeBatch, ...(fishing && { fishing: fishing.journal }),
     ...(advancedGathering && { advancedGathering }), ...(output === 'material' && { materials: (profile.materials ?? 0) + 1 }),
     experience: profile.experience + experienceGain(profile, life.day, 15) }, label);
 }

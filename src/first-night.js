@@ -61,14 +61,20 @@ export function change(profile, label, silver = 0) {
   return { profile, label, silver };
 }
 
-export function chargeDeparture(profile, day, { entry } = prices) {
+export function useTripAllowance(profile, day) {
   const used = tripsUsed(profile, day);
   if (used >= dailyTrips) return { notice: '今日的王陵趟次已用完。台灣時間 05:00 補滿兩趟。' };
-  if (profile.balance < entry) return { notice: '銀幣不足，無法支付入陵費。' };
   return { profile: {
-    ...profile, trips: { day, count: used + 1 }, balance: profile.balance - entry,
+    ...profile, trips: { day, count: used + 1 },
     experience: profile.experience + experienceGain(profile, day, 18)
   } };
+}
+
+export function chargeDeparture(profile, day, { entry } = prices) {
+  const allowance = useTripAllowance(profile, day);
+  if (allowance.notice) return allowance;
+  if (profile.balance < entry) return { notice: '銀幣不足，無法支付入陵費。' };
+  return { profile: { ...allowance.profile, balance: profile.balance - entry } };
 }
 
 export function commissionAvailable(profile, day) {

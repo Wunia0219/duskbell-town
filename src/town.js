@@ -22,7 +22,7 @@ import { streetScene } from './town-walks.js';
 import { encounters } from './encounters.js';
 import { unlockedNotes } from './field-notes.js';
 import { activeExpedition, avatars } from './first-night.js';
-import { advancedLifeAction } from './life.js';
+import { advancedLifeAction, deepWorkSaleAction } from './life.js';
 import { contracts, orderPattern, reminderPattern } from './exchange.js';
 import { newsAction } from './gazette.js';
 import { eventShopPurchase, isMarketSale, marketQuantityAction, marketSaleAction, marketSaleOffer, previousMarketQuote } from './market.js';
@@ -45,6 +45,7 @@ export function checkIdentity(expected, actual) {
 }
 
 const pages = new Set(['home', 'bag', 'market', 'red-heart', 'life', 'produce', 'housing', 'residents', 'story', 'story-ending']);
+pages.add('life-deep-work');
 pages.add('black-market');
 pages.add('purse-theft');
 pages.add('seal-inquiry');
@@ -376,6 +377,7 @@ export async function respond(interaction, appId, { guildId, channelId }, game) 
   if (eventOrder) page = `shop-${eventOrder[1]}`;
   if (action.startsWith('heart-enter') && !result.receipt) page = action === 'heart-enter' ? 'red-heart' : action.replace('heart-enter-', 'visit-');
   if (action.startsWith('life-')) page = action.startsWith('life-sell-') ? 'produce' : 'life';
+  if (deepWorkSaleAction.test(action)) page = 'produce';
   if (action.startsWith('life-fish-')) page = 'fishing';
   if (advancedLifeAction.test(action)) page = 'workshop';
   if (action.startsWith('house-')) page = 'housing';

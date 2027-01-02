@@ -2,7 +2,8 @@ import { ButtonStyle, ComponentType, escapeMarkdown } from 'discord.js';
 import {
   activeExpedition, avatars, clues, dailyTrips, masks, origins, prices, residence, tripsUsed
 } from './first-night.js';
-import { advancedLifeAction, dailyLifeActions, lifeJobs, lifeProducts, lifeState, masteryLimit, workshopScene } from './life.js';
+import { advancedLifeAction, dailyLifeActions, deepWorkBonusPercent, deepWorkOffer, deepWorkSaleAction,
+  lifeJobs, lifeProducts, lifeState, masteryLimit, workshopScene } from './life.js';
 import { fishingLocationAction, fishingScene, fishingWeather } from './fishing.js';
 import { eventShop, eventShopPages, eventShopPurchase, isMarketSale, marketConditions, marketQuantityAction, openEventShops } from './market.js';
 import { exchangeScene } from './exchange.js';
@@ -389,7 +390,7 @@ function journal(profile, page) {
 
 export function actionUsesDay(action) {
   return isMarketSale(action) || marketQuantityAction.test(action) || eventShopPurchase.test(action) ||
-    fishingLocationAction.test(action) || advancedLifeAction.test(action) ||
+    fishingLocationAction.test(action) || advancedLifeAction.test(action) || deepWorkSaleAction.test(action) ||
     isPetTalk(action) || action === confirmBlackMarket || action === confirmPurseTheft ||
     action === confirmSealVerdict || action === confirmHoneyDisguise || action === confirmHoneyVerdict ||
     cargoActionUsesDay(action) || ticketOrderActionUsesDay(action) || guildLedgerActionUsesDay(action) ||
@@ -416,6 +417,9 @@ export function renderCard(player, state, page = 'home', history = [], preview) 
   const adventure = profile?.stage === 'complete' && expeditionScene(profile, day, page, tariff);
   const trail = trailScene(adventure?.expedition);
   const inTown = profile?.stage === 'complete' && !adventure?.expedition;
+  const deepWork = inTown && ['life', 'workshop', 'fishing', 'produce', 'life-deep-work'].includes(page) &&
+    deepWorkOffer(profile, day, quote);
+  const batchLink = deepWork ? [secondary('life-deep-work', '查看整批出售')] : [];
   const sharing = page === 'share' && inTown;
   const art = { avatar: sharing ? undefined : profile?.avatar };
 
@@ -640,6 +644,20 @@ export function renderCard(player, state, page = 'home', history = [], preview) 
     const links = [secondary('life', '回到生活'), secondary('home', '回到城鎮')];
     if (profile.notes?.pot !== undefined) links.unshift(secondary('honey', '劇院貨單'));
     components.push(row(...links));
+  } else if (page === 'life-deep-work' && inTown) {
+    lines.push('### 深度作業 · 確認整批出售');
+    if (deepWork) {
+      const { items, base, total, experience, tripsLeft } = deepWork;
+      lines.push(...items.map(({ name, quantity, unit, price }) => `${name} ${quantity} ${unit}　｜　${price} 銀／${unit}`),
+        `**今天少一趟王陵，這三份產物收購價增加 ${deepWorkBonusPercent}%。**`,
+        `一般收購價 ${base} 銀，加價並取整後實收 **${total} 銀**。成交後餘額 ${profile.balance + total} 銀。`,
+        `取得角色經驗 ${experience}，計入 1 次經濟進度。王陵掉落、王冠、研究、裝備和鏡戰資格依實際探索結算。`,
+        tripsLeft ? `今天還有 ${tripsLeft} 趟可出發，可以繼續追查心願。` : '今天的王陵趟次將用完，明早 05:00 可再追查心願。');
+      components.push(row(button(`life-deep-sell-${total}`, `確認整批出售 · +${total} 銀`), secondary('produce', '返回一般出售')));
+    } else {
+      lines.push('完成今天三次生活作業，保留全部三份產物，再用一趟剩餘的王陵額度折抵。每日限一次。');
+      components.push(row(secondary('produce', '返回一般出售'), secondary('life', '回到生活')));
+    }
   } else if (page === 'life' && inTown) {
     const life = lifeState(profile, day);
     const remaining = dailyLifeActions - life.used;
@@ -659,7 +677,7 @@ export function renderCard(player, state, page = 'home', history = [], preview) 
         ...button(`life-${id}`, job.label), disabled: Boolean(job.input && !life.stock[job.input])
       }))));
     }
-    components.push(row(button('notes', '生活手記'), secondary('fishing', '魚種圖鑑'), secondary('workshop', '進階採集與製作')),
+    components.push(row(button('notes', '生活手記'), secondary('fishing', '魚種圖鑑'), secondary('workshop', '進階採集與製作'), ...batchLink),
       row(secondary('gazette', '本週傳聞'), secondary('market', '去市集'), secondary('home', '回到城鎮')));
   } else if (page === 'workshop' && inTown) {
     const scene = workshopScene(profile, day);
@@ -667,12 +685,12 @@ export function renderCard(player, state, page = 'home', history = [], preview) 
     if (scene.actions.length) components.push(row(...scene.actions.map(([action, label, disabled]) => ({
       ...button(action, label), disabled
     }))));
-    components.push(row(secondary('life', '回到生活'), secondary('market', '去市集')));
+    components.push(row(secondary('life', '回到生活'), secondary('market', '去市集'), ...batchLink));
   } else if (page === 'fishing' && inTown) {
     const scene = fishingScene(profile, day, dailyLifeActions - lifeState(profile, day).used);
     lines.push(...scene.lines);
     if (scene.actions.length) components.push(row(...scene.actions.map(([action, label]) => button(action, label))));
-    components.push(row(secondary('life', '回到生活'), secondary('notes', '生活手記')));
+    components.push(row(secondary('life', '回到生活'), secondary('notes', '生活手記'), ...batchLink));
   } else if (page === 'produce' && inTown) {
     const { stock } = lifeState(profile, day);
     lines.push('### 啵啵收購生活產物', '-# 台灣時間每日 05:00 更新');
@@ -687,7 +705,7 @@ export function renderCard(player, state, page = 'home', history = [], preview) 
       secondary(`market-quantity-${id}-${price}`, `選擇${item.name}數量`));
       components.push(row(...sales));
     }
-    components.push(row(secondary('market', '回市集'), secondary('life', '去生活'), secondary('home', '回到城鎮')));
+    components.push(row(secondary('market', '回市集'), secondary('life', '去生活'), secondary('home', '回到城鎮'), ...batchLink));
   } else if (page === 'housing' && inTown) {
     const { current, next, invested, index } = residence(profile);
     lines.push('### 住宅', `目前住處　${profile.lodging}　｜　累計房款 ${invested.toLocaleString('en-US')} 銀`,

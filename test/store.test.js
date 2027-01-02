@@ -7,7 +7,7 @@ import { pathToFileURL } from 'node:url';
 import assert from 'node:assert/strict';
 import { advance, cottagePrice, gameDay, tripsUsed, residence } from '../src/first-night.js';
 import { courtProgress } from '../src/courts.js';
-import { advanceLife, lifeState } from '../src/life.js';
+import { advanceLife, deepWorkOffer, lifeState } from '../src/life.js';
 import { fishingScene, fishingWeather } from '../src/fishing.js';
 import { marketConditions, marketQuote, previousMarketQuote, tariffFor } from '../src/market.js';
 import { combatTurn } from '../src/red-heart.js';
@@ -96,6 +96,109 @@ test('advanced gathering and spot fishing count toward the next game day tariff 
   assert.equal(read().tariff.min, 0);
   now += 86_400_000;
   assert.equal(read().tariff.min, 70);
+});
+
+test('deep work counts once toward tomorrow’s tariff and shares the daily experience and trip limits', t => {
+  let now = Date.parse('2026-12-01T12:00:00+08:00');
+  const game = openGame(':memory:', () => now, () => 0.5);
+  t.after(() => game.close());
+  const read = (id = player) => game.read(id);
+  const apply = (action, id = player) => game.apply(id, read(id).version, action, read(id).day);
+  finishTutorial(game);
+  for (let day = 0; day < 21; day++, now += 86_400_000) {
+    for (let i = 0; i < 3; i++) assert.ok(apply('life-gather').receipt);
+  }
+  for (let i = 0; i < 2; i++) assert.ok(apply('life-gather').receipt);
+  now += 86_400_000;
+  for (let i = 0; i < 3; i++) assert.ok(apply('life-gather').receipt);
+  const before = read();
+  const offer = deepWorkOffer(before.profile, before.day, before.quote);
+  const action = `life-deep-sell-${offer.total}`;
+  assert.equal(before.tariff.min, 0);
+  assert.match(apply(`life-deep-sell-${offer.total + 1}`).notice, /報價已更新/);
+  assert.deepEqual(read(), before);
+  const sold = apply(action);
+  assert.equal(sold.profile.life.stock.herbs, 65);
+  assert.equal(read().tariff.min, 0);
+  assert.equal(apply(action).receipt, undefined);
+  now += 86_400_000;
+  assert.equal(game.apply(player, before.version, action, before.day).receipt.id, sold.receipt.id);
+  assert.equal(read().tariff.min, 70);
+
+  now = Date.parse('2026-12-26T20:00:00+08:00');
+  const regular = 'both-trips';
+  const limited = 'daily-cap';
+  for (const id of [regular, limited]) {
+    finishTutorial(game, id);
+    for (let i = 0; i < 3; i++) assert.ok(apply('life-gather', id).receipt);
+  }
+  assert.ok(apply('heart-enter', regular).receipt);
+  assert.ok(apply('heart-retreat', regular).receipt);
+  const full = read(regular);
+  assert.equal(deepWorkOffer(full.profile, full.day, full.quote), undefined);
+  assert.equal(apply(`life-deep-sell-${Math.round(full.quote.herbs * 3 * 1.3)}`, regular).receipt, undefined);
+  assert.ok(apply('life-sell-herbs-all', regular).receipt);
+  for (const event of ['pet-slime-invite', 'pet-slime-talk-0', 'show-enter', 'show-rise', 'show-choose-0', 'show-finish']) {
+    assert.ok(apply(event, limited).receipt, event);
+  }
+  const max = read(limited);
+  const reduced = deepWorkOffer(max.profile, max.day, max.quote);
+  assert.equal(reduced.experience, 15);
+  const capped = apply(`life-deep-sell-${reduced.total}`, limited);
+  assert.equal(capped.profile.experience, 100);
+  assert.equal(tripsUsed(capped.profile, capped.day), 2);
+  assert.equal(apply('heart-enter', limited).receipt, undefined);
+});
+
+test('deep work tracks only verified outputs from old saves and preserves older inventory', t => {
+  const dir = mkdtempSync(join(tmpdir(), 'duskbell-deep-work-inventory-'));
+  const filename = join(dir, 'test.sqlite');
+  let now = Date.parse('2026-12-26T12:00:00+08:00');
+  let game = openGame(filename, () => now);
+  t.after(() => {
+    game.close();
+    rmSync(dir, { recursive: true });
+  });
+  const read = id => game.read(id);
+  const apply = (id, action) => game.apply(id, read(id).version, action, read(id).day);
+  const offer = ({ profile, day, quote }) => deepWorkOffer(profile, day, quote);
+  const legacy = finishTutorial(game, 'legacy');
+  const advanced = finishTutorial(game, 'advanced');
+  finishTutorial(game, 'consumed');
+  game.close();
+  const db = new DatabaseSync(filename);
+  const save = db.prepare('UPDATE saves SET profile = ? WHERE player = ?');
+  save.run(JSON.stringify({ ...legacy.profile, life: { day: legacy.day, used: 2, stock: { herbs: 3 }, mastery: { gather: 50 } } }), 'legacy');
+  save.run(JSON.stringify({ ...advanced.profile, advancedGathering: 4, life: { stock: { fish: 1, plant: 1, ore: 1, dust: 1 },
+    mastery: { gather: 200, craft: 200 } } }), 'advanced');
+  db.close();
+  game = openGame(filename, () => now);
+
+  assert.ok(apply('legacy', 'life-gather').receipt);
+  assert.equal(offer(read('legacy')), undefined);
+  assert.equal(apply('legacy', 'life-sell-herbs-one').profile.life.stock.herbs, 3);
+  for (const action of ['life-gather', 'life-craft', 'life-fish']) assert.ok(apply('consumed', action).receipt);
+  assert.equal(offer(read('consumed')), undefined);
+
+  for (const action of ['life-vein', 'life-stew', 'life-billet', 'sell-one']) assert.ok(apply('advanced', action).receipt);
+  const before = read('advanced');
+  const batch = offer(before);
+  assert.deepEqual(batch.items.map(({ item, quantity, price }) => [item, quantity, price]), [
+    ['ore', 1, before.quote.material], ['stew', 1, before.quote.salve], ['material', 1, before.quote.material]
+  ]);
+  const traded = apply('advanced', `life-deep-sell-${batch.total}`);
+  assert.equal(traded.profile.materials, 1);
+  assert.deepEqual(traded.profile.life.stock, { fish: 0, plant: 0, ore: 0, dust: 1, stew: 0 });
+
+  now += 86_400_000;
+  for (const action of ['life-gather', 'life-fish', 'life-craft']) assert.ok(apply('legacy', action).receipt);
+  assert.ok(offer(read('legacy')));
+  assert.ok(apply('legacy', 'life-sell-herbs-one').receipt);
+  assert.ok(offer(read('legacy')));
+  const { quote } = read('legacy');
+  assert.ok(apply('legacy', `market-sell-fish-1-${quote.fish}`).receipt);
+  assert.equal(offer(read('legacy')), undefined);
+  assert.equal(apply('legacy', 'life-fish').receipt, undefined);
 });
 
 test('a fishing note can add a free annotation after the direct theatre settlement', t => {

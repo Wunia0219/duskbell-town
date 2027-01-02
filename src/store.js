@@ -1,6 +1,6 @@
 import { DatabaseSync } from 'node:sqlite';
 import { advance, gameDay } from './first-night.js';
-import { advanceLife, advancedLifeAction } from './life.js';
+import { advanceLife, advancedLifeAction, deepWorkSaleAction, reconcileLifeBatch, sellDeepWork } from './life.js';
 import { fishingLocationAction } from './fishing.js';
 import { buyEventSupplies, eventShopPurchase, isMarketSale, marketQuote, marketSaleAction, sellMarketQuantity, tariffFor } from './market.js';
 import { advanceRedHeart } from './red-heart.js';
@@ -58,6 +58,8 @@ function advanceGame({ profile, day, quote, tariff }, action, value, random, boa
   if (fishingLocationAction.test(action) && value !== day) {
     return { notice: '釣況已換日，請確認今天可以使用的釣點。' };
   }
+  const batchSale = deepWorkSaleAction.exec(action);
+  if (batchSale) return sellDeepWork(profile, day, quote, value, Number(batchSale[1]));
   if (advancedLifeAction.test(action) && value !== day) return { notice: '生活卡已換日，請確認今天的作業。' };
   if (action.startsWith('heart-')) return advanceRedHeart(profile, action, day, tariff, random);
   if (action.startsWith('life-')) return advanceLife(profile, action, day, quote);
@@ -118,7 +120,7 @@ export function openGame(filename, now = Date.now, random = Math.random) {
     WHERE player = ? AND day < ? AND (action IN (
       'enter', 'heart-enter', 'heart-enter-club', 'heart-enter-spade', 'heart-enter-diamond',
       'life-gather', 'life-fish', 'life-craft', 'life-vein', 'life-season', 'life-stew', 'life-billet'
-    ) OR (action LIKE 'life-fish-%' AND action <> 'life-fish-return-float'))
+    ) OR (action LIKE 'life-fish-%' AND action <> 'life-fish-return-float') OR action LIKE 'life-deep-sell-%')
   `);
   const historicalBattles = db.prepare(`
     SELECT action, day, label FROM receipts WHERE player = ? AND (
@@ -163,7 +165,7 @@ export function openGame(filename, now = Date.now, random = Math.random) {
         const next = advanceGame(state, action, value, random, () => readBoard(timestamp));
         if (next?.profile) {
           const version = state.version + 1;
-          const profile = reconcileFactionStanding(next.profile);
+          const profile = reconcileFactionStanding(reconcileLifeBatch(next.profile, state.day));
           save.run(player, version, JSON.stringify(profile));
           const receipt = writeReceipt.get(player, expectedVersion, action, choice ?? '', state.day,
             next.label, next.silver, profile.balance ?? null);
