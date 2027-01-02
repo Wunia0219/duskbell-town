@@ -164,7 +164,7 @@ function expeditionScene(profile, day, page, tariff) {
       if (expedition.act % 2 === 0) answers.reverse();
       return { lines, expedition, actions: answers };
     case 'fight': {
-      const turn = combatTurn(expedition);
+      const turn = combatTurn(expedition, profile);
       const { enemy, intent, canInterrupt, canBreakFormation, formation, formationBroken, shielded, tide, canTether,
         mirrorSide } = turn;
       const full = maxHealth + (expedition.bonuses?.health ?? 0);
@@ -177,6 +177,19 @@ function expeditionScene(profile, day, page, tariff) {
       lines.push(`**第 ${expedition.round + 1} 回合**`,
         `♥ 生命 ${expedition.health}/${full}`, `⚔ ${enemy.name} ${expedition.enemyHealth}/${enemy.health}`,
         `> **守衛意圖**　${intent}`);
+      if (turn.incomingCondition) {
+        const { name, attribute, score, baseTurns, turns, counter, effect, warded } = turn.incomingCondition;
+        if (warded) lines.push(`**${turn.strikeName} · ${name}**　已${counter}，這次可避開${name}。`);
+        else {
+          const resistance = `${attribute} ${score} 可抵消 ${baseTurns - turns} 回合`;
+          const duration = turns ? `實際持續 ${turns} 回合。` : '這次可完全抵抗。';
+          lines.push(`**${turn.strikeName} · ${name}**　若未${counter}，且這招扣到生命，就會從下一回合起${effect}，原持續 ${baseTurns} 回合。${resistance}，${duration}`);
+        }
+      }
+      if (turn.playerCondition) {
+        const { name, effect, turns } = turn.playerCondition;
+        lines.push(`**你的${name}**　${effect}，剩 ${turns} 回合。`);
+      }
       if (expedition.shield) {
         const { capacity, turns } = expedition.shield;
         lines.push(`**護盾**　還能吸收 ${capacity} 點敵方招式傷害，剩 ${turns} 回合。`);

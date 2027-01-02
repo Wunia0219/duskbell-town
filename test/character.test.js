@@ -1,7 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { advanceCharacter, character, expeditionBonuses, levelAt, outfittingStatus, professionScene, xpForLevel } from '../src/character.js';
-import { advanceRedHeart } from '../src/red-heart.js';
+import { advanceRedHeart, combatTurn } from '../src/red-heart.js';
 import { renderCard } from '../src/town-card.js';
 
 const profile = {
@@ -55,6 +55,35 @@ test('gear changes combat and peaceful options only on new departures, and old f
   assert.ok(negotiated.expedition.negotiated);
   assert.equal(go(negotiated, 'door').expedition.result, 'success');
   assert.equal(advanceRedHeart(go(start, 'investigate'), 'heart-negotiate'), null);
+});
+
+test('player status resistance uses effective attributes locked at departure', () => {
+  const day = '2026-12-28';
+  for (const [court, attribute, kind] of [['diamond', 'will', 'curse'], ['club', 'vitality', 'poison']]) {
+    for (const [points, turns] of [[0, 2], [5, 2], [6, 1], [11, 1], [12, 0]]) {
+      let traveler = profile;
+      for (let i = 0; i < points; i++) traveler = advanceCharacter(traveler, `build-add-${attribute}`).profile;
+      const departed = advanceRedHeart(traveler, `heart-enter-${court}`, day, undefined, () => 0.9).profile;
+      assert.equal(departed.expedition.bonuses[attribute], 10 + points);
+      const fight = advanceRedHeart(departed, 'heart-fight', day).profile;
+      const { battle } = fight.expedition;
+      const expedition = { ...fight.expedition, round: 4, battle: { ...battle, wave: battle.waves.length - 1 } };
+      // A profile different from the saved allocation must not change the trip's preview or resistance.
+      const frozen = { ...fight, attributes: { [attribute]: 24 }, expedition };
+      assert.equal(combatTurn(expedition, frozen).incomingCondition.turns, turns);
+      const braced = advanceRedHeart(frozen, 'heart-defend', day).profile.expedition;
+      assert.deepEqual(braced.playerCondition, turns ? { kind, turns } : undefined);
+
+      const protectedFight = { ...frozen, expedition: { ...expedition, shield: { capacity: 7, turns: 1 } } };
+      const protectedTraveler = advanceRedHeart(protectedFight, 'heart-defend', day).profile.expedition;
+      assert.equal(protectedTraveler.health, expedition.health);
+      assert.equal(protectedTraveler.playerCondition, undefined);
+    }
+  }
+  const equipped = advanceCharacter(profile, 'build-toggle-diamond').profile;
+  assert.equal(expeditionBonuses(equipped).will, 15);
+  const trained = advanceCharacter(equipped, 'build-add-will').profile;
+  assert.equal(expeditionBonuses(trained).will, 16);
 });
 
 test('outfitting opens after both level and successful-visit gates and treats unequipped owned gear as filled', () => {

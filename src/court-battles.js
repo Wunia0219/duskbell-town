@@ -2,6 +2,8 @@ import { courts } from './courts.js';
 
 export const standardGuard = { health: 14, heavy: 8 };
 export const weeklyEliteLimit = 2;
+export const butterflySeal = '蝶頁封印';
+export const undertowStrike = '倒懸回流';
 const eliteLabel = '精英';
 const bossLabel = '首領';
 const eliteSilver = { heart: 2, club: 4, spade: 7, diamond: 10 };
@@ -33,7 +35,7 @@ const tideCaptain = {
   name: '引潮騎士長', health: 22,
   strikes: [
     { name: '潮牆拍岸', warning: '騎士長把槳橫過胸前，石堤外一道水牆立了起來。', damage: 12, guarded: 3 },
-    { name: '倒懸回流', warning: '水面倒映的天河往上翻，石樁旁的纜繩開始滑動。', damage: 10, guarded: 6, tetherable: true }
+    { name: undertowStrike, warning: '水面倒映的天河往上翻，石樁旁的纜繩開始滑動。', damage: 10, guarded: 6, tetherable: true }
   ]
 };
 
@@ -69,7 +71,7 @@ const mirrorRegistrar = {
   name: '鏡閣主簿', health: 20,
   strikes: [
     { name: '反照墨刃', warning: '主簿把兩本抄本舉向鏡面，墨跡順著玻璃反流。', damage: 8, guarded: 2, reflects: true },
-    { name: '蝶頁封印', warning: '藍蝶從抄本飛出，在兩面鏡之間合成一道封印。', damage: 10, guarded: 5,
+    { name: butterflySeal, warning: '藍蝶從抄本飛出，在兩面鏡之間合成一道封印。', damage: 10, guarded: 5,
       whenExposed: { damage: 6, guarded: 1 } }
   ]
 };

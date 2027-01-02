@@ -5,9 +5,11 @@ import { collect, rollRelics } from './relics.js';
 import { discoveries } from './investigation.js';
 import { accompany, availableSkills } from './companions.js';
 import { companions } from './companion-stories.js';
-import { awardOutfitting, expeditionBonuses } from './character.js';
+import { attributes, awardOutfitting, character, expeditionBonuses } from './character.js';
 import { drawEncounter, logEncounter } from './encounters.js';
-import { drawCourtBattle, isBossEncounter, isEliteEncounter, standardGuard, weeklyEliteReward } from './court-battles.js';
+import {
+  butterflySeal, drawCourtBattle, isBossEncounter, isEliteEncounter, standardGuard, undertowStrike, weeklyEliteReward
+} from './court-battles.js';
 import { battleRecord, bossAttackMultiplier, bossVictoryTitle, canUseBossSupport, recoveryCharges } from './battle-recovery.js';
 import { canStartMirror, mirrorVictoryTitle, mirrorWaves } from './mirror-duel.js';
 import { availableProfessionResponse } from './professions.js';
@@ -79,6 +81,25 @@ export function activeCompanionDamageEffect(expedition) {
   return kind && { kind, name: companionDamageRules[kind].name, status: { ...expedition[kind] } };
 }
 
+const playerCursePenalty = 2;
+const playerPoisonDamage = 1;
+const playerConditionTurns = 2;
+const playerConditions = {
+  curse: { name: '詛咒', attribute: 'will', counter: '命中真身', effect: `攻擊傷害 −${playerCursePenalty} 點，最低 0 點` },
+  poison: { name: '中毒', attribute: 'vitality', counter: '繫好纜繩', effect: `每回合行動後受到 ${playerPoisonDamage} 點毒傷` }
+};
+const strikeConditions = { [butterflySeal]: 'curse', [undertowStrike]: 'poison' };
+
+function conditionFromStrike(expedition, profile, strike, warded) {
+  const kind = strikeConditions[strike];
+  if (!kind) return;
+  const { name, attribute, counter, effect } = playerConditions[kind];
+  // A trip opened before these bonuses existed can still read its locked attributes and gear.
+  const score = expedition.bonuses?.[attribute] ?? (profile ? character(profile).values[attribute] : 10);
+  const turns = Math.max(0, playerConditionTurns - Math.floor((score - 10) / 6));
+  return { kind, name, attribute: attributes[attribute], counter, effect, warded, score, turns, baseTurns: playerConditionTurns };
+}
+
 function controlledDamage(damage, control) {
   if (control?.mode === 'delay' || control?.mode === 'miss' || control?.mode === 'cancel') return 0;
   if (control?.mode === 'weaken') return Math.ceil(damage / 2);
@@ -92,7 +113,7 @@ function combatEnemy(expedition) {
   return battle ? battle.waves[battle.wave] : { ...standardGuard, name: courts[court].guard };
 }
 
-export function combatTurn(expedition) {
+export function combatTurn(expedition, profile) {
   const enemy = combatEnemy(expedition);
   // Interruption skips a strike, while a delayed strike repeats its place in the enemy's cycle.
   const move = expedition.round + Number(Boolean(expedition.interrupted)) - Number(Boolean(expedition.strikeDelayed));
@@ -114,14 +135,18 @@ export function combatTurn(expedition) {
   const exposesSeal = Boolean(mirrorSide && strike.whenExposed);
   const reflectsAttack = mirrors && round === 1 && strike.reflects === true;
   const curseBonus = !reflectsAttack && expedition.curse?.turns > 0 ? expedition.curse.attackBonus : 0;
-  const attack = (round === 2 ? 5 : 2) + (expedition.bonuses?.power ?? 0) + (tide?.power ?? 0) +
-    Number(formationBroken) - Number(shielded) + (expedition.paralysisOpening ? paralysisOpeningDamage : 0) + curseBonus;
+  const playerCondition = expedition.playerCondition?.turns > 0 ? expedition.playerCondition : undefined;
+  const cursePenalty = playerCondition?.kind === 'curse' ? playerCursePenalty : 0;
+  const attack = Math.max(0, (round === 2 ? 5 : 2) + (expedition.bonuses?.power ?? 0) + (tide?.power ?? 0) +
+    Number(formationBroken) - Number(shielded) + (expedition.paralysisOpening ? paralysisOpeningDamage : 0) + curseBonus - cursePenalty);
   const exposed = mirrors && round === 1 && expedition.mirrorExposed && strike.whenExposed;
   const incoming = exposed || strike;
   const { battle } = expedition;
   const finalWave = battle && battle.wave === battle.waves.length - 1;
   const boss = Boolean(finalWave && isBossEncounter(expedition));
   const control = companionControlEffect(expedition.control, boss);
+  const incomingCondition = boss && round !== 2 ? conditionFromStrike(expedition, profile, strike.name,
+    Boolean(exposed || tethered)) : undefined;
   // Published boss damage already includes the ordinary final-wave multiplier.
   let damageFactor = 1;
   if (finalWave) {
@@ -154,7 +179,9 @@ export function combatTurn(expedition) {
   ][round];
   return { enemy, attack, damage, guarded, intent, canInterrupt, canBreakFormation, formation, formationBroken,
     shielded, tide, canTether, tethered, mirrorSide, exposesSeal, reflectsAttack, strikeName: strike.name, strikeDue, boss,
-    control, curseBonus };
+    control, curseBonus, incomingCondition, playerCondition: playerCondition && {
+      ...playerConditions[playerCondition.kind], turns: playerCondition.turns
+    } };
 }
 
 function finish(profile, detail, status, day) {
@@ -162,6 +189,7 @@ function finish(profile, detail, status, day) {
   delete expedition.control;
   delete expedition.shield;
   delete expedition.regeneration;
+  delete expedition.playerCondition;
   for (const kind of Object.keys(companionDamageRules)) delete expedition[kind];
   delete expedition.strikeDelayed;
   delete expedition.paralysisOpening;
@@ -220,7 +248,7 @@ function finish(profile, detail, status, day) {
 }
 
 function fight(profile, expedition, action, day) {
-  const turn = combatTurn(expedition);
+  const turn = combatTurn(expedition, profile);
   const { enemy } = turn;
   const interrupting = action === 'heart-interrupt';
   const breakingFormation = action === 'heart-break-formation';
@@ -352,7 +380,7 @@ function fight(profile, expedition, action, day) {
       detail += `${enemy.name}受到${effect.name}。`;
     }
   }
-  const enemyTurn = control === expedition.control ? turn : combatTurn({ ...expedition, control });
+  const enemyTurn = control === expedition.control ? turn : combatTurn({ ...expedition, control }, profile);
   const spentControl = enemyHealth && enemyTurn.strikeDue && enemyTurn.control;
   if (spentControl?.mode === 'delay') detail += `${enemy.name}的${turn.strikeName}因減速延後一回合。`;
   if (spentControl?.mode === 'miss') detail += `${enemy.name}的${turn.strikeName}因致盲落空。`;
@@ -377,6 +405,25 @@ function fight(profile, expedition, action, day) {
   if (damage) detail += `${enemy.name}的${turn.strikeName}造成 ${damage} 點傷害。`;
   else if (enemyHealth && enemyTurn.damage && defending && !absorbed) detail += `你擋下了${enemy.name}的${turn.strikeName}。`;
   else if (enemyHealth && turn.tethered) detail += `纜繩拉緊，你穩住腳步，避開了${turn.strikeName}。`;
+  let playerCondition;
+  if (turn.playerCondition && health) {
+    const { kind } = expedition.playerCondition;
+    const { name, turns } = turn.playerCondition;
+    if (kind === 'poison') {
+      health = Math.max(0, health - playerPoisonDamage);
+      detail += `中毒造成 ${playerPoisonDamage} 點傷害。`;
+    }
+    if (turns > 1) playerCondition = { kind, turns: turns - 1 };
+    else detail += `${name}已解除。`;
+  }
+  const incomingCondition = enemyTurn.incomingCondition;
+  if (health && damage > 0 && incomingCondition && !incomingCondition.warded) {
+    const { kind, name, turns, attribute } = incomingCondition;
+    if (turns > 0) {
+      playerCondition = { kind, turns };
+      detail += `陷入${name}，從下一回合起持續 ${turns} 回合。`;
+    } else detail += `${attribute}完全抵抗了${name}。`;
+  }
   const next = { ...profile, bread, ...(life !== profile.life && { life }), expedition: { ...expedition,
     ...(assist && { assist: assist.name }),
     ...(interrupting && { interrupted: true }),
@@ -389,6 +436,8 @@ function fight(profile, expedition, action, day) {
   else delete next.expedition.shield;
   if (regeneration?.turns > 0) next.expedition.regeneration = regeneration;
   else delete next.expedition.regeneration;
+  if (playerCondition) next.expedition.playerCondition = playerCondition;
+  else delete next.expedition.playerCondition;
   if (lingering) {
     const { kind, status } = lingering;
     if (enemyHealth && status.turns > 0) next.expedition[kind] = status;

@@ -2114,11 +2114,13 @@ test('a private club boss forecasts both tide strikes and keeps the tether throu
   card = await interact(tie);
   assert.match(card.content, /已處理/);
   assert.match(card.content, /繫好的纜繩可抵消這次傷害/);
+  assert.match(card.content, /已繫好纜繩，這次可避開中毒/);
   assert.equal(read().version, tethered.version);
   card = await press(card, '攻擊');
   assert.match(card.content, /引潮騎士長 14\/22[\s\S]*避開了倒懸回流/);
   assert.equal(read().profile.expedition.health, tethered.profile.expedition.health);
   assert.equal(read().profile.expedition.tethered, undefined);
+  assert.equal(read().profile.expedition.playerCondition, undefined);
 
   for (const action of ['攻擊', '攻擊', '防禦']) card = await press(card, action);
   const finish = click(card, '攻擊');
@@ -2205,10 +2207,12 @@ test('a private diamond boss distinguishes mirrors, reflects attacks and keeps a
   card = await interact(expose);
   assert.match(card.content, /已處理/);
   assert.match(card.content, /蝶頁封印將造成 6 點傷害，防禦可降至 1 點/);
+  assert.match(card.content, /已命中真身，這次可避開詛咒/);
   assert.equal(read().version, weakened.version);
   card = await press(card, '防禦');
   assert.equal(read().profile.expedition.health, weakened.profile.expedition.health - 1);
   assert.equal(read().profile.expedition.mirrorExposed, undefined);
+  assert.equal(read().profile.expedition.playerCondition, undefined);
 
   for (const action of ['攻擊', '攻擊左鏡', '防禦']) card = await press(card, action);
   const finish = click(card, '攻擊');
@@ -2224,6 +2228,97 @@ test('a private diamond boss distinguishes mirrors, reflects attacks and keeps a
   assert.match((await interact(finish)).content, /已處理/);
   assert.deepEqual(read(), victory);
 });
+
+for (const [court, kind, name, attribute, stat, strike, guarded] of [
+  ['diamond', 'curse', '詛咒', 'will', '意志', '蝶頁封印', 5],
+  ['club', 'poison', '中毒', 'vitality', '體質', '倒懸回流', 6]
+]) {
+  test(`${strike} previews ${kind} resistance and resumes its remaining turns without duplicate application`, async t => {
+    const directory = mkdtempSync(join(tmpdir(), `duskbell-player-${kind}-`));
+    const file = join(directory, 'test.sqlite');
+    let now = Date.parse('2026-12-27T04:59:59.999+08:00');
+    let game = openGame(file, () => now, () => 0.9);
+    t.after(() => {
+      game.close();
+      rmSync(directory, { recursive: true });
+    });
+    const ready = '42';
+    const partial = '43';
+    const immune = '44';
+    const read = (player = ready) => game.read(player);
+    const apply = (action, player) => game.apply(player, read(player).version, action);
+    const interact = (event = input, player = ready) => respond({ ...event, user: { id: player } }, app, scope, game);
+    const click = (card, label) => {
+      const item = card.components.flatMap(row => row.components).find(item => item.label === label);
+      assert.ok(item, label);
+      return { ...button, customId: item.custom_id };
+    };
+    const receipt = card => card.content.match(/收據 #\d+/)?.[0];
+
+    const old = new Map();
+    for (const [player, allocation] of [[ready, 0], [partial, 6], [immune, 12]]) {
+      completeTutorial(game, player);
+      for (const action of [`heart-enter-${court}`, 'heart-fight']) assert.ok(apply(action, player).receipt);
+      const { profile } = read(player);
+      const { expedition } = profile;
+      const { battle } = expedition;
+      profile.attributes = { [attribute]: allocation };
+      delete expedition.bonuses[attribute];
+      Object.assign(expedition, { battle: { ...battle, wave: battle.waves.length - 1 },
+        enemyHealth: battle.waves.at(-1).health, round: 3 });
+      old.set(player, profile);
+    }
+    game.close();
+    const db = new DatabaseSync(file);
+    const save = db.prepare('UPDATE saves SET profile = ? WHERE player = ?');
+    for (const [player, profile] of old) save.run(JSON.stringify(profile), player);
+    db.close();
+    const resume = () => openGame(file, () => now, () => assert.fail('resuming combat must not draw again'));
+    game = resume();
+
+    let applied;
+    let seal;
+    for (const [player, score, turns] of [[ready, 10, 2], [partial, 16, 1], [immune, 22, 0]]) {
+      assert.deepEqual(read(player).profile, old.get(player));
+      const preview = await interact(input, player);
+      assert.match(preview.content, new RegExp(`${strike} · ${name}.*扣到生命.*原持續 2 回合`));
+      assert.match(preview.content, new RegExp(`${stat} ${score} 可抵消 ${2 - turns} 回合`));
+      const warned = await interact(click(preview, '防禦'), player);
+      const defended = click(warned, '防禦');
+      const resolved = await interact(defended, player);
+      assert.equal(read(player).profile.expedition.health, 12 - guarded);
+      assert.deepEqual(read(player).profile.expedition.playerCondition, turns ? { kind, turns } : undefined);
+      if (turns) assert.match(resolved.content, new RegExp(`你的${name}.*剩 ${turns} 回合`));
+      else assert.match(resolved.content, new RegExp(`${stat}完全抵抗了${name}`));
+      if (player === ready) {
+        applied = resolved;
+        seal = defended;
+      }
+    }
+    game.close();
+    now++;
+    game = resume();
+    const pending = read();
+    assert.notEqual(pending.day, pending.profile.expedition.day);
+    assert.ok(receipt(applied));
+    assert.equal(receipt(await interact(seal)), receipt(applied));
+    assert.deepEqual(read(), pending);
+
+    const hit = click(await interact(), '攻擊');
+    const first = await interact(hit);
+    const afterFirst = read();
+    assert.deepEqual(afterFirst.profile.expedition.playerCondition, { kind, turns: 1 });
+    assert.equal(afterFirst.profile.expedition.enemyHealth, pending.profile.expedition.enemyHealth - (kind === 'curse' ? 3 : 7));
+    assert.equal(afterFirst.profile.expedition.health, pending.profile.expedition.health - (kind === 'poison' ? 1 : 0));
+    assert.ok(receipt(first));
+    assert.equal(receipt(await interact(hit)), receipt(first));
+    assert.deepEqual(read(), afterFirst);
+    const finished = await interact(click(first, '防禦'));
+    assert.match(finished.content, new RegExp(`${name}已解除`));
+    assert.equal(read().profile.expedition.playerCondition, undefined);
+    assert.equal(read().profile.expedition.health, pending.profile.expedition.health - (kind === 'poison' ? 2 : 0));
+  });
+}
 
 test('two defeats unlock free optional boss support, keep the first-win title and restore prior results', async t => {
   const directory = mkdtempSync(join(tmpdir(), 'boss-support-'));
