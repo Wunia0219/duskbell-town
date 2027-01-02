@@ -4,10 +4,11 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { test } from 'node:test';
+import { canUseBossSupport, recoveryFees } from '../src/battle-recovery.js';
 import { character } from '../src/character.js';
 import { courtProgress, courts, hasFourCrowns, hasStorybook } from '../src/courts.js';
 import { portfolio } from '../src/exchange.js';
-import { residence, tripsUsed } from '../src/first-night.js';
+import { prices, residence, tripsUsed } from '../src/first-night.js';
 import { deepWorkOffer, lifeState } from '../src/life.js';
 import { earnedToday } from '../src/progression.js';
 import { combatTurn } from '../src/red-heart.js';
@@ -182,8 +183,13 @@ function explore(run, read, court, fight) {
     for (const action of ['heart-investigate', 'heart-observe', 'heart-door']) run(action);
     return;
   }
-  run('heart-fight');
-  for (let turns = 0; turns < 40; turns++) {
+  fightExpedition(run, read, fight === true ? {} : fight);
+}
+
+function fightExpedition(run, read, { supported = false, pressAttack = false }) {
+  const { profile: initial } = read();
+  run(supported && canUseBossSupport(initial, initial.expedition) ? 'heart-fight-supported' : 'heart-fight');
+  for (let turns = 0; turns < 70; turns++) {
     const { profile } = read();
     const { expedition } = profile;
     if (expedition.phase !== 'fight') return;
@@ -195,12 +201,12 @@ function explore(run, read, court, fight) {
     else if (turn.canTether) action = 'heart-tether';
     else if (turn.canFocus) action = 'heart-focus';
     else if (turn.canEvade) action = 'heart-evade';
-    else if (turn.damage && (turn.reflectsAttack || turn.attack < expedition.enemyHealth)) action = 'heart-defend';
+    else if (turn.reflectsAttack || (!pressAttack && turn.damage && turn.attack < expedition.enemyHealth)) action = 'heart-defend';
     else if (profile.bread && expedition.health <= 7) action = 'heart-bread';
     else if (turn.spellDamage >= turn.attack && !turn.reflectsAttack) action = 'heart-spell';
     run(action);
   }
-  assert.fail(`The simulated ${court} fight did not resolve in 40 turns`);
+  assert.fail(`The simulated ${initial.expedition.court} fight did not resolve in 70 turns`);
 }
 
 function readCourtStories(run, read) {
@@ -332,7 +338,8 @@ test('four offline routines exercise the real progression and reconcile two year
   assert.ok(character(read('occasional').profile).level < 100);
 });
 
-test('two years of deep work schedules compare matched exploration and earning goals', longTest, t => {
+function compareDeepWork(t, route) {
+  const combat = route === 'combat';
   const { apply, at, board, enroll, file, read, reseed } = journey(t, monday);
   const calendars = [
     { name: 'daily', plays: () => true, activeDays: 730 },
@@ -344,7 +351,8 @@ test('two years of deep work schedules compare matched exploration and earning g
     { name: 'fixed-offset', every: 1 }
   ];
   const scenarios = calendars.flatMap(calendar => policies.map(policy => ({
-    calendar, policy, player: `${calendar.name}-${policy.name}`, days: 0, visits: 0, offsets: 0, premium: 0, skippedTripMargin: 0
+    calendar, policy, player: `${calendar.name}-${policy.name}`, days: 0, visits: 0, offsets: 0, premium: 0, skippedTripMargin: 0,
+    cashBlocks: 0, defeats: 0, rescue: 0, medical: 0, supplies: 0, breadUsed: 0
   })));
   const tours = Object.keys(courts);
   for (const { player } of scenarios) {
@@ -368,35 +376,72 @@ test('two years of deep work schedules compare matched exploration and earning g
       if (!state.profile.companion) run('pet-slime-invite');
       run('pet-slime-talk-0');
       const plannedTrips = offset ? 1 : 2;
-      for (let i = 0; i < plannedTrips; i++) {
-        // Reuse the same drops and encounter draws at the same real visit number,
-        // even when the policies reach that visit on different dates.
-        reseed(24017 ^ Math.imul(scenario.visits + 1, 0x9e3779b1));
-        explore(run, () => state, tours[scenario.visits % tours.length], false);
-        assert.equal(state.profile.expedition.result, 'success');
-        scenario.visits++;
-      }
-      for (const action of ['life-gather', 'life-fish', 'life-gather']) run(action);
-      if (offset) {
-        const offer = deepWorkOffer(state.profile, state.day, state.quote);
+      const sellLifeWork = () => {
+        for (const action of ['life-gather', 'life-fish', 'life-gather']) run(action);
+        if (!offset) {
+          run('life-sell-herbs-all');
+          run('life-sell-fish-all');
+          return;
+        }
+        const { profile, day: gameDay, quote, tariff } = state;
+        const offer = deepWorkOffer(profile, gameDay, quote);
         assert.ok(offer, `${player} needs three intact outputs and a trip to offset`);
-        assert.equal(offer.tripsLeft, 0);
-        const action = `life-deep-sell-${offer.total}`;
-        const { profile } = state;
-        const before = state;
-        const sold = run(action);
+        assert.equal(offer.tripsLeft, combat ? 1 : 0);
+        const sold = run(`life-deep-sell-${offer.total}`);
         assert.equal(sold.receipt.silver, offer.total);
         assert.equal(sold.profile.experience - profile.experience, offer.experience);
         assert.equal(successfulExpeditions(sold.profile), successfulExpeditions(profile));
         assert.deepEqual(sold.profile.life.mastery, profile.life.mastery);
         scenario.offsets++;
         scenario.premium += offer.total - offer.base;
-        scenario.skippedTripMargin += before.quote.material * 2 - before.tariff.entry;
-      } else {
-        run('life-sell-herbs-all');
-        run('life-sell-fish-all');
+        if (!combat) scenario.skippedTripMargin += quote.material * 2 - tariff.entry;
+      };
+      if (combat) {
+        // Earn the same work income before shopping, so a loss can limit purchases
+        // and departures without injecting silver or changing the offset policy.
+        sellLifeWork();
+        const stats = character(state.profile);
+        const stat = stats.values.vitality < 16 ? 'vitality' : stats.values.strength < 16 ? 'strength' : undefined;
+        if (stat && stats.free > 0) run(`build-add-${stat}`);
       }
-      run('sell-all');
+      let trips = 0;
+      for (let i = 0; i < plannedTrips; i++) {
+        const { entry } = state.tariff;
+        if (combat && state.profile.balance < entry) {
+          scenario.cashBlocks++;
+          continue;
+        }
+        if (combat && state.profile.bread === 0 && state.profile.balance >= entry + prices.bread) {
+          scenario.supplies -= run('buy-bread').receipt.silver;
+        }
+        const { profile: before } = state;
+        // Pair the random draws by real visit number, even across different dates.
+        const rollSeed = Math.imul(scenario.visits + 1, 0x9e3779b1);
+        reseed(24017 ^ rollSeed);
+        const fight = combat && { supported: true, pressAttack: (rollSeed >>> 28) < 4 };
+        explore(run, () => state, tours[scenario.visits % tours.length], fight);
+        const { profile, receipt } = state;
+        scenario.visits++;
+        trips++;
+        if (combat) scenario.breadUsed += before.bread - profile.bread;
+        if (profile.expedition.result === 'defeat') {
+          assert.ok(combat);
+          const { rescue, medical } = profile.expedition.recovery;
+          assert.equal(receipt.silver + rescue + medical, 0);
+          assert.ok(rescue + medical <= Math.min(recoveryFees.limit, before.balance - entry));
+          assert.equal(successfulExpeditions(profile), successfulExpeditions(before));
+          scenario.defeats++;
+          scenario.rescue += rescue;
+          scenario.medical += medical;
+        } else {
+          assert.equal(profile.expedition.result, 'success');
+        }
+        if (combat && profile.materials) run('sell-all');
+      }
+      if (!combat) {
+        sellLifeWork();
+        run('sell-all');
+      }
       if (!state.profile.issues?.[issue]) {
         for (const step of ['witness', 'proof', 'press']) run(`news-${step}-${issue}`);
       }
@@ -406,7 +451,7 @@ test('two years of deep work schedules compare matched exploration and earning g
       readCourtStories(run, () => state);
       const home = affordableHomeAction(state.profile);
       if (home) run(home);
-      assert.equal(tripsUsed(state.profile, state.day), 2);
+      assert.equal(tripsUsed(state.profile, state.day), trips + Number(offset));
       assert.equal(lifeState(state.profile, state.day).used, 3);
       assert.ok(earnedToday(state.profile, state.day) <= 100);
     }
@@ -418,30 +463,45 @@ test('two years of deep work schedules compare matched exploration and earning g
     const ledger = db.prepare(`SELECT SUM(silver) AS cash,
       SUM(CASE WHEN action LIKE 'house-%' THEN -silver ELSE 0 END) AS housing,
       COUNT(CASE WHEN action LIKE 'life-deep-sell-%' THEN 1 END) AS offsets,
+      COUNT(CASE WHEN label LIKE '被%擊倒　救援 %' THEN 1 END) AS defeats,
+      SUM(CASE WHEN label LIKE '被%擊倒　救援 %' THEN -silver ELSE 0 END) AS recovery,
+      SUM(CASE WHEN action = 'buy-bread' THEN -silver ELSE 0 END) AS supplies,
       MIN(CASE WHEN action = 'house-buy' THEN day END) AS firstHouse,
       MIN(CASE WHEN action = 'house-upgrade-5' THEN day END) AS castle
       FROM receipts WHERE player = ?`);
     const experienceByCalendar = new Map();
     for (const scenario of scenarios) {
-      const { calendar, policy, player, days, offsets, visits, premium, skippedTripMargin } = scenario;
+      const { calendar, policy, player, days, offsets, visits, premium, skippedTripMargin,
+        defeats, rescue, medical, supplies, breadUsed, cashBlocks } = scenario;
       const { profile } = read(player);
       const receipts = ledger.get(player);
       const { invested, current } = residence(profile);
       assert.equal(days, calendar.activeDays);
       assert.equal(offsets, policy.every ? Math.floor(days / policy.every) : 0);
       assert.equal(receipts.offsets, offsets);
-      assert.equal(visits + offsets, days * 2);
-      assert.equal(successfulExpeditions(profile), visits + 1);
+      assert.equal(visits + offsets + cashBlocks, days * 2);
+      assert.equal(successfulExpeditions(profile), visits - defeats + 1);
       assert.equal(receipts.housing, invested);
       assert.equal(receipts.cash, profile.balance);
-      if (!experienceByCalendar.has(calendar.name)) experienceByCalendar.set(calendar.name, profile.experience);
-      assert.equal(profile.experience, experienceByCalendar.get(calendar.name));
+      if (combat) {
+        assert.equal(profile.battleRecord.departures, visits);
+        assert.equal(profile.battleRecord.deaths, defeats);
+        assert.equal(receipts.defeats, defeats);
+        assert.equal(receipts.recovery, rescue + medical);
+        assert.equal(receipts.supplies, supplies);
+        assert.ok(supplies > 0 && breadUsed > 0, `${player} must use purchased supplies`);
+        assert.equal(2 + supplies / prices.bread, breadUsed + profile.bread);
+      } else {
+        if (!experienceByCalendar.has(calendar.name)) experienceByCalendar.set(calendar.name, profile.experience);
+        assert.equal(profile.experience, experienceByCalendar.get(calendar.name));
+      }
 
       const tombs = Object.fromEntries(tours.map(key => {
         const { research, readActs = 0 } = courtProgress(profile, key);
         return [key, { visits: courtVisits(profile, key), research, chapters: readActs }];
       }));
-      t.diagnostic(`deep-work ${JSON.stringify({ player, days, offsets, premium, skippedTripMargin,
+      t.diagnostic(`deep-work ${JSON.stringify({ route, player, days, offsets, premium,
+        ...(combat ? { visits, defeats, rescue, medical, supplies, breadUsed, cashBlocks } : { skippedTripMargin }),
         cash: profile.balance, wealth: profile.balance + invested,
         level: character(profile).level, xp: profile.experience,
         housing: current.name, firstHouseDay: relativeDay(receipts.firstHouse), castleDay: relativeDay(receipts.castle),
@@ -453,4 +513,12 @@ test('two years of deep work schedules compare matched exploration and earning g
   } finally {
     db.close();
   }
-});
+  if (combat) {
+    assert.ok(scenarios.some(({ rescue }) => rescue > 0));
+    assert.ok(scenarios.some(({ medical }) => medical > 0));
+  }
+}
+
+test('two years of deep work schedules compare matched exploration and earning goals', longTest, t => compareDeepWork(t, 'peaceful'));
+
+test('two years of combat deep work schedules compare offsets after supplies and recovery', longTest, t => compareDeepWork(t, 'combat'));
