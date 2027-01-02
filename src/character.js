@@ -9,6 +9,7 @@ export const attributes = {
 };
 export const negotiationThreshold = 28;
 export const departureGearAction = /^build-wear-(battle|travel)-(red-heart|visit-(?:club|spade|diamond)|quiet-(?:heart|club|spade|diamond))$/;
+export const forgeGearAction = /^build-(wear-(?:battle|travel)|toggle-(?:heart|club|spade|diamond))-forge$/;
 const attributeUses = {
   strength: '與敏捷合計提高王陵攻擊傷害。',
   agility: '與力量合計提高王陵攻擊傷害。',
@@ -62,12 +63,15 @@ export function character(profile) {
     const researchTier = quality.findLast(([required]) => progress.research >= required);
     const tier = researchTier ?? (profile.outfitting?.granted?.includes(key) ? quality[0] : undefined);
     const mode = profile.gear?.[key];
-    const [item, stat] = mode === 'battle' ? [weapon, combat] : [tool, exploration];
     const equipped = tier && mode;
-    if (equipped) values[stat] += tier[2];
-    const detail = equipped ? `${tier[1]}${item} · ${attributes[stat]} +${tier[2]}` :
+    if (equipped) values[mode === 'battle' ? combat : exploration] += tier[2];
+    const options = tier && {
+      battle: `${tier[1]}${weapon} · ${attributes[combat]} +${tier[2]}`,
+      travel: `${tier[1]}${tool} · ${attributes[exploration]} +${tier[2]}`
+    };
+    const detail = equipped ? options[mode === 'battle' ? 'battle' : 'travel'] :
       tier ? `可選${weapon}或${tool}` : `取得 1 點${suit}研究後開放`;
-    return { key, slot, suit, unlocked: Boolean(tier), mode, detail };
+    return { key, slot, suit, unlocked: Boolean(tier), mode, detail, options };
   });
   const bonus = Math.min(memories, 16);
   const total = points + practice + bonus;
@@ -129,7 +133,9 @@ export function advanceCharacter(profile, action) {
     return change({ ...profile, outfitting: { granted: [] } }, '接下整備委託');
   }
   const departureGear = departureGearAction.exec(action);
-  const match = /^build-(add|preset|wear|toggle|profession)-([a-z]+)$/.exec(departureGear ? `build-wear-${departureGear[1]}` : action);
+  const forgeGear = forgeGearAction.exec(action);
+  const buildAction = departureGear ? `build-wear-${departureGear[1]}` : forgeGear ? `build-${forgeGear[1]}` : action;
+  const match = /^build-(add|preset|wear|toggle|profession)-([a-z]+)$/.exec(buildAction);
   if (action === 'build-reset' && free < total) {
     return change({ ...profile, attributes: {} }, '收回自由點數');
   }

@@ -203,3 +203,18 @@ export function album(profile, key, day) {
   lines.push(wishLine(profile, key, day), '-# 〔〕裡是缺件。每趟成功帶回兩件，王冠另有線索。換心願會保留原先的趟數，舊心願最多再計七天。');
   return { lines, choices };
 }
+
+export function relicAppraisal(profile, key, selected) {
+  const { counts } = ledger(profile, key);
+  const owned = ids.filter(id => counts[id] > 0);
+  const grade = id => grades[Math.floor((id - 1) / 4)];
+  const choices = Object.fromEntries(owned.map(id => [id, `${name(key, id)} · ${grade(id)}`]));
+  const lines = [`### 市集古物商 · ${courts[key].suit}收藏`,
+    `已登錄 ${owned.length}/20 件。可免費核對收藏的品階與持有份數。`];
+  const id = Number(selected);
+  if (owned.includes(id)) {
+    lines.push(`**${name(key, id)}**　${grade(id)} · ${courts[key].suit}王陵`,
+      `持有 ${counts[id]} 件，圖鑑已登錄。收藏品留在背包。`);
+  } else if (!owned.length) lines.push('目前還沒有這座王陵的收藏可供鑑定。');
+  return { lines, choices };
+}

@@ -31,7 +31,7 @@ import { earnedToday, dailyExperienceLimit } from './progression.js';
 import { attributeScene, character, characterScene, expeditionBonuses, levelAt, professionScene } from './character.js';
 import { activeProfession } from './professions.js';
 import { fieldScene, unlockedNotes } from './field-notes.js';
-import { album, crownTrips, wishLine } from './relics.js';
+import { album, crownTrips, relicAppraisal, wishLine } from './relics.js';
 import { itinerary, visitPage } from './itinerary.js';
 import { achievementPage, chapters } from './achievements.js';
 import { confirmHoneyDisguise, confirmHoneyVerdict, honeyScene } from './honey.js';
@@ -513,9 +513,32 @@ export function renderCard(player, state, page = 'home', history = [], preview) 
         `全賣 ${profile.materials} 份 · +${profile.materials * quote.material} 銀`));
       components.push(row(...sales));
     }
-    components.push(row(secondary('honey', '劇院貨單'), secondary('exchange', '金牙行情')));
+    components.push(row(secondary('honey', '劇院貨單'), secondary('exchange', '金牙行情'),
+      secondary('forge', '鐵匠鋪'), secondary('appraiser-heart', '古物商')));
     components.push(row(button('produce', '賣生活產物'), secondary('housing', '住宅'),
       secondary('home', '回到城鎮'), secondary('bag', '角色與背包')));
+  } else if (page === 'forge' && inTown) {
+    const { gear } = character(profile);
+    lines.push('### 市集鐵匠鋪', '可免費調整已取得的裝備。研究進度會提升各陵裝備的品階。');
+    for (const item of gear) {
+      lines.push(`**${item.slot}**　${item.unlocked && !item.mode ? '未穿戴' : item.detail}`);
+      if (item.options) lines.push(`-# 戰鬥裝　${item.options.battle}　｜　探索裝　${item.options.travel}`);
+    }
+    const owned = gear.filter(item => item.unlocked);
+    if (owned.length) {
+      components.push(row(button('build-wear-battle-forge', '穿上戰鬥裝'), button('build-wear-travel-forge', '穿上探索裝')));
+      components.push(row(...owned.map(item => secondary(`build-toggle-${item.key}-forge`, `換${item.slot}`))));
+    }
+    components.push(row(secondary('market', '回市集'), secondary('character', '配點與裝備')));
+  } else if (inTown && /^appraiser-(heart|club|spade|diamond)$/.test(page)) {
+    const key = page.slice('appraiser-'.length);
+    const scene = relicAppraisal(profile, key, preview);
+    lines.push(...scene.lines);
+    components.push(row(...Object.entries(courts).map(([id, court]) => ({
+      ...secondary(`appraiser-${id}`, court.suit), disabled: key === id
+    }))));
+    if (Object.keys(scene.choices).length) components.push(select(page, '挑一件已登錄收藏鑑定', scene.choices));
+    components.push(row(secondary('market', '回市集'), secondary(`album-${key}`, '看本陵收藏')));
   } else if (inTown && (page === 'notes' || page.startsWith('notes-'))) {
     const scene = fieldScene(profile, page.slice(6));
     lines.push(...scene.lines);

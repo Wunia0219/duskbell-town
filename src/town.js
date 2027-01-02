@@ -5,7 +5,7 @@ import { cardArt } from './card-art.js';
 import { framedReply } from './card-frame.js';
 import { courts } from './courts.js';
 import { companions } from './companion-stories.js';
-import { attributes, departureGearAction } from './character.js';
+import { attributes, departureGearAction, forgeGearAction } from './character.js';
 import { professions } from './professions.js';
 import { confirmBlackMarket, confirmPurseTheft, recoverSeal, returnSeal } from './residents.js';
 import { confirmHoneyDisguise, correctHoneyRegister } from './honey.js';
@@ -83,12 +83,14 @@ pages.add(ticketBuybackPage);
 pages.add('trail');
 pages.add('shelf');
 pages.add('mirror');
+pages.add('forge');
 for (const key of Object.keys(encounters)) pages.add(`chronicle-${key}`);
 for (const key of Object.keys(districts)) pages.add(`street-${key}`);
 for (const key of Object.keys(chapters)) pages.add(`marks-${key}`);
 for (const key of Object.keys(courts)) {
   pages.add(`crown-${key}`);
   pages.add(`album-${key}`);
+  pages.add(`appraiser-${key}`);
   pages.add(`quiet-${key}`);
   if (key === 'heart') continue;
   pages.add(`visit-${key}`);
@@ -236,6 +238,13 @@ export async function respond(interaction, appId, { guildId, channelId }, game) 
     if (interaction.values.length !== 1 || !state.profile || !unlockedNotes(state.profile).includes(interaction.values[0])) return;
     await interaction.deferUpdate();
     return showCard(interaction, state, `notes-${interaction.values[0]}`);
+  } else if (interaction.isStringSelectMenu() && /^appraiser-(heart|club|spade|diamond)$/.test(action)) {
+    const [relic] = interaction.values;
+    if (interaction.values.length !== 1 || !/^(?:[1-9]|1[0-9]|20)$/.test(relic)) return;
+    const state = game.read(player);
+    if (state.profile?.stage !== 'complete' || activeExpedition(state.profile)) return;
+    await interaction.deferUpdate();
+    return showCard(interaction, state, action, [], relic);
   } else if (interaction.isStringSelectMenu() && action === 'allocate') {
     if (interaction.values.length !== 1 || !Object.hasOwn(attributes, interaction.values[0])) return;
     action = `build-add-${interaction.values[0]}`;
@@ -320,6 +329,7 @@ export async function respond(interaction, appId, { guildId, channelId }, game) 
   if (action.startsWith('pet-')) page = `friend-${action.split('-')[1]}`;
   if (action.startsWith('show-')) page = 'theater';
   if (action.startsWith('build-')) page = departureGearAction.exec(action)?.[2] ?? 'character';
+  if (forgeGearAction.test(action)) page = 'forge';
   if (action.startsWith('build-profession-') || action === 'build-preset-profession') page = 'profession';
   if (action.startsWith('note-')) page = `notes-${action.split('-')[1]}`;
   if (action.startsWith('story-')) {

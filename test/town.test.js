@@ -2538,6 +2538,85 @@ test('an old boss trip can preview, decline or choose a supported mirror duel an
   assert.equal(read().profile.title, '紅心鏡戰首勝');
 });
 
+test('the smith shows unlocked gear options and applies free fitting only once', async t => {
+  const directory = mkdtempSync(join(tmpdir(), 'duskbell-smith-'));
+  const file = join(directory, 'test.sqlite');
+  let game = openGame(file, () => basePriceTime);
+  t.after(() => {
+    game.close();
+    rmSync(directory, { recursive: true });
+  });
+  completeTutorial(game);
+  const read = () => game.read('42');
+  const interact = event => respond(event, app, scope, game);
+  const click = (card, label) => {
+    const target = card.components.flatMap(row => row.components).find(item => item.label === label);
+    assert.ok(target, label);
+    return { ...button, customId: target.custom_id };
+  };
+  const market = await interact(click(await interact(input), '去市集'));
+  const forge = await interact(click(market, '鐵匠鋪'));
+  assert.match(forge.content, /鐵匠鋪[\s\S]*武器[\s\S]*銀匠短錘.*力量 \+2.*工坊探針.*感知 \+2/);
+  assert.ok(!forge.components.flatMap(row => row.components).some(item => item.label === '換防具'));
+  const before = read();
+  assert.equal(game.apply('42', before.version, 'build-toggle-spade-forge').receipt, undefined);
+  const fitting = click(forge, '換武器');
+  const fitted = await interact(fitting);
+  assert.match(fitted.content, /鐵匠鋪[\s\S]*收據 #\d+/);
+  const armed = read();
+  assert.deepEqual(armed.profile, { ...before.profile, gear: { heart: 'battle' } });
+  game.close();
+  game = openGame(file, () => basePriceTime);
+  const replay = await interact(fitting);
+  assert.match(replay.content, /已處理/);
+  assert.deepEqual(read(), armed);
+  const explored = await interact(click(replay, '穿上探索裝'));
+  assert.match(explored.content, /鐵匠鋪[\s\S]*武器.*工坊探針/);
+  assert.deepEqual(read().profile, { ...before.profile, gear: { heart: 'travel' } });
+});
+
+test('the antiquarian appraises only owned relics, including a legacy crown, without changing inventory', async t => {
+  const directory = mkdtempSync(join(tmpdir(), 'duskbell-antiquarian-'));
+  const file = join(directory, 'test.sqlite');
+  let game = openGame(file, () => basePriceTime);
+  t.after(() => {
+    game.close();
+    rmSync(directory, { recursive: true });
+  });
+  completeTutorial(game);
+  const read = () => game.read('42');
+  const interact = event => respond(event, app, scope, game);
+  const { profile } = read();
+  profile.catalog.push('紅心王冠');
+  profile.relics = { diamond: { counts: { 6: 2 } } };
+  game.close();
+  const db = new DatabaseSync(file);
+  db.prepare('UPDATE saves SET profile = ? WHERE player = ?').run(JSON.stringify(profile), '42');
+  db.close();
+  game = openGame(file, () => basePriceTime);
+  const before = read();
+  const controls = card => card.components.flatMap(row => row.components);
+  const press = (card, label) => interact({ ...button, customId: controls(card).find(item => item.label === label).custom_id });
+  const market = await press(await interact(input), '去市集');
+  const shop = await press(market, '古物商');
+  const select = (card, value) => ({ ...button, isButton: () => false, isStringSelectMenu: () => true,
+    customId: controls(card).find(item => item.options).custom_id, values: [value] });
+  assert.deepEqual(controls(shop).find(item => item.options).options.map(option => option.value), ['20']);
+  const crown = select(shop, '20');
+  assert.match((await interact(crown)).content, /紅心王冠.*傳說.*紅心王陵[\s\S]*持有 1 件/);
+  assert.equal(await interact({ ...crown, user: { id: '84' } }), undefined);
+  const diamond = await press(shop, '方塊');
+  assert.deepEqual(controls(diamond).find(item => item.options).options.map(option => option.value), ['6']);
+  const bookmark = select(diamond, '6');
+  assert.match((await interact(bookmark)).content, /蝶翼書籤.*精良.*方塊王陵[\s\S]*持有 2 件/);
+  assert.doesNotMatch((await interact(select(diamond, '19'))).content, /最後一枚封蠟|持有 .* 件/);
+  assert.match((await press(shop, '梅花')).content, /沒有這座王陵的收藏可供鑑定/);
+  game.close();
+  game = openGame(file, () => basePriceTime);
+  assert.match((await interact(bookmark)).content, /持有 2 件/);
+  assert.deepEqual(read(), before);
+});
+
 test('departure loadouts keep the selected tomb and charge only on a fresh departure confirmation', async t => {
   const directory = mkdtempSync(join(tmpdir(), 'duskbell-departure-loadout-'));
   const file = join(directory, 'test.sqlite');
