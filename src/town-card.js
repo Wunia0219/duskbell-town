@@ -217,6 +217,7 @@ function expeditionScene(profile, day, page, tariff) {
         lines.push(`**你的${name}**　${effect}，剩 ${turns} 回合。`);
       }
       if (turn.defenseBonus) lines.push(`**體質防護**　體質 ${turn.vitality}，防禦時額外減少 ${turn.defenseBonus} 點招式傷害。`);
+      if (turn.criticalBonus) lines.push(`**幸運 ${turn.luck}**　這回合按「攻擊」會暴擊，傷害 +${turn.criticalBonus} 點。每趟一次。`);
       if (expedition.shield) {
         const { capacity, turns } = expedition.shield;
         lines.push(`**護盾**　還能吸收 ${capacity} 點敵方招式傷害，剩 ${turns} 回合。`);

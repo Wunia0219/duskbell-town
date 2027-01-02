@@ -167,6 +167,8 @@ export function combatTurn(expedition, profile) {
   const damage = strikeDue ? strikeDamage : 0;
   const guarded = strikeDue ? strikeGuarded : 0;
   const canEvade = damage > 0 && agility >= 16 && !expedition.evaded;
+  const luck = readAttribute('luck');
+  const criticalBonus = round === 2 && luck >= 16 && !expedition.criticalUsed ? 2 : 0;
   let impact = `${strike.name}將造成 ${strikeDamage} 點傷害，防禦可降至 ${strikeGuarded} 點。`;
   if (control?.mode === 'delay') impact = `${strike.name}會因減速延後一回合。`;
   if (control?.mode === 'miss') impact = `${strike.name}會因致盲落空。`;
@@ -184,11 +186,11 @@ export function combatTurn(expedition, profile) {
   const intent = [
     warning,
     tethered ? `${strike.name}來了，繫好的纜繩可抵消這次傷害。` : `${impact}${reflectionWarning}`,
-    `對方露出破綻，現在攻擊能造成 ${attack} 點傷害。`
+    `對方露出破綻，現在攻擊能造成 ${attack + criticalBonus} 點傷害。`
   ][round];
   return { enemy, attack, damage, guarded, intent, canInterrupt, canBreakFormation, formation, formationBroken,
     shielded, tide, canTether, tethered, mirrorSide, exposesSeal, reflectsAttack, strikeName: strike.name, strikeDue, boss,
-    control, curseBonus, canEvade, agility, vitality, defenseBonus, incomingCondition, playerCondition: playerCondition && {
+    control, curseBonus, criticalBonus, luck, canEvade, agility, vitality, defenseBonus, incomingCondition, playerCondition: playerCondition && {
       ...playerConditions[playerCondition.kind], ...playerCondition
     } };
 }
@@ -265,6 +267,7 @@ function fight(profile, expedition, action, day) {
   const countering = action === 'heart-guard-counter';
   const defending = action === 'heart-defend' || countering;
   const evading = action === 'heart-evade';
+  const critical = action === 'heart-attack' ? turn.criticalBonus : 0;
   const tethering = action === 'heart-tether' || rigging;
   const mirrorTarget = action.startsWith('heart-mirror-') ? action.slice('heart-mirror-'.length) : undefined;
   if ((rigging || countering) && availableProfessionResponse(profile, expedition, turn)?.action !== action) return null;
@@ -297,8 +300,9 @@ function fight(profile, expedition, action, day) {
   }
   switch (action) {
     case 'heart-attack':
-      hit = turn.attack;
+      hit = turn.attack + critical;
       detail = turn.reflectsAttack ? '你的攻擊打在鏡面上。' : `你打中${enemy.name}，造成 ${hit} 點傷害。`;
+      if (critical) detail += `抓住破綻暴擊，傷害增加 ${critical} 點。`;
       break;
     case 'heart-mirror-left':
     case 'heart-mirror-right':
@@ -449,6 +453,7 @@ function fight(profile, expedition, action, day) {
     ...(interrupting && { interrupted: true }),
     ...(breakingFormation && { formationBroken: true }),
     ...(evading && enemyHealth && { evaded: true }),
+    ...(critical && { criticalUsed: true }),
     ...((rigging || countering) && { professionResponse: action }),
     health, enemyHealth, round: expedition.round + 1, detail } };
   if (control && !spentControl && enemyHealth) next.expedition.control = control;
@@ -549,6 +554,7 @@ export function advanceRedHeart(profile, action, day, tariff = prices, random = 
       return change({ ...profile, expedition: { ...expedition, observed: true, professionResponse: action } }, response.label);
     }
     case 'heart-pry':
+    case 'heart-lockwork':
     case 'heart-decode': {
       const response = attributeResponse(profile, expedition);
       if (expedition.observed || response?.action !== action) return null;

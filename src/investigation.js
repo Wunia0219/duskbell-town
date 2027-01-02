@@ -6,6 +6,8 @@ const attributeClues = {
     finding: '檢修蓋下的卡榫每響三聲才鬆一次。等第三聲落下再推維修門。' },
   試冠廳: { action: 'heart-pry', attribute: 'strength', label: '【力量】抬起冠架底座',
     finding: '底座下卡著一枚秤砣。把冠架推到工匠秤，才能依原來的刻線移開。' },
+  換崗廊: { action: 'heart-lockwork', attribute: 'agility', label: '【敏捷】輕解值星表的鎖扣',
+    finding: '值星表內頁刻著左肩羽記。鏡裡看起來相反，該跟右肩別羽的倒影走。' },
   無字藏書閣: { action: 'heart-decode', attribute: 'intellect', label: '【智力】讀懂架號暗記',
     finding: '架號用書脊線的顏色編排。留下藍線的架格與這本書的暗記相符。' },
   蝶標室: { action: 'heart-decode', attribute: 'intellect', label: '【智力】解讀門上的刻度',

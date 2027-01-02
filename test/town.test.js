@@ -2233,9 +2233,10 @@ test('a private diamond boss distinguishes mirrors, reflects attacks and keeps a
   assert.deepEqual(read(), victory);
 });
 
-for (const [court, stat, action, label, finding, bypass] of [
+for (const [court, stat, action, label, finding, bypass, act = 1] of [
   ['heart', 'strength', 'heart-pry', '【力量】撬開檢修蓋', '卡榫每響三聲才鬆一次', '等第三聲喀噠'],
-  ['diamond', 'intellect', 'heart-decode', '【智力】讀懂架號暗記', '留下藍線的架格', '把書放進藍線那格']
+  ['diamond', 'intellect', 'heart-decode', '【智力】讀懂架號暗記', '留下藍線的架格', '把書放進藍線那格'],
+  ['spade', 'agility', 'heart-lockwork', '【敏捷】輕解值星表的鎖扣', '值星表內頁刻著左肩羽記', '跟鏡中右肩別羽的人走', 2]
 ]) {
   test(`${stat} offers a peaceful clue in its room and records a replayable response from legacy attributes`, async t => {
     const directory = mkdtempSync(join(tmpdir(), `duskbell-investigation-${stat}-`));
@@ -2261,6 +2262,7 @@ for (const [court, stat, action, label, finding, bypass] of [
       for (const step of [entry, 'heart-investigate']) assert.ok(game.apply(player, read(player).version, step).receipt);
       const { profile } = read(player);
       profile.attributes = { [stat]: points };
+      profile.expedition.act = act;
       profile.profession = 'detective';
       profile.purseCase = { closedDay: read(player).day };
       delete profile.expedition.bonuses[stat];
@@ -2296,6 +2298,66 @@ for (const [court, stat, action, label, finding, bypass] of [
     assert.equal(courtProgress(read().profile, court).research, courtProgress(pending.profile, court).research + 1);
   });
 }
+
+test('a legacy fight previews its first luck critical and does not grant a second hit after replay', async t => {
+  const directory = mkdtempSync(join(tmpdir(), 'duskbell-luck-critical-'));
+  const file = join(directory, 'test.sqlite');
+  let now = Date.parse('2026-12-27T04:59:59.999+08:00');
+  let game = openGame(file, () => now, () => 0.5);
+  t.after(() => {
+    game.close();
+    rmSync(directory, { recursive: true });
+  });
+  const read = (player = '42') => game.read(player);
+  const interact = (event = input, player = '42') => respond({ ...event, user: { id: player } }, app, scope, game);
+  const click = (card, label) => {
+    const item = card.components.flatMap(row => row.components).find(item => item.label === label);
+    assert.ok(item, label);
+    return { ...button, customId: item.custom_id };
+  };
+  const old = new Map();
+  for (const [player, luck] of [['42', 6], ['43', 5]]) {
+    completeTutorial(game, player);
+    for (const action of ['heart-enter', 'heart-fight']) assert.ok(game.apply(player, read(player).version, action).receipt);
+    const { profile } = read(player);
+    profile.attributes = { luck };
+    delete profile.expedition.battle;
+    delete profile.expedition.bonuses.luck;
+    Object.assign(profile.expedition, { round: 2, enemyHealth: 14 });
+    old.set(player, profile);
+  }
+  game.close();
+  const db = new DatabaseSync(file);
+  const save = db.prepare('UPDATE saves SET profile = ? WHERE player = ?');
+  for (const [player, profile] of old) save.run(JSON.stringify(profile), player);
+  db.close();
+  const resume = () => openGame(file, () => now, () => assert.fail('a critical hit must not draw again'));
+  game = resume();
+
+  const lucky = await interact();
+  const novice = await interact(input, '43');
+  assert.doesNotMatch(novice.content, /暴擊/);
+  assert.match(novice.content, /現在攻擊能造成 5 點傷害/);
+  assert.match(lucky.content, /現在攻擊能造成 7 點傷害[\s\S]*幸運 16.*會暴擊/);
+  assert.equal(advanceRedHeart(read().profile, 'heart-defend', read().day).profile.expedition.criticalUsed, undefined);
+  const strike = click(lucky, '攻擊');
+  const struck = await interact(strike);
+  assert.match(struck.content, /暴擊，傷害增加 2 點/);
+  assert.equal(read().profile.expedition.enemyHealth, 7);
+  assert.equal(read().profile.expedition.criticalUsed, true);
+  game.close();
+  now++;
+  game = resume();
+  const settled = read();
+  assert.match((await interact(strike)).content, /已處理/);
+  assert.deepEqual(read(), settled);
+  let card = await interact();
+  for (let i = 0; i < 2; i++) card = await interact(click(card, '防禦'));
+  assert.match(card.content, /現在攻擊能造成 5 點傷害/);
+  assert.doesNotMatch(card.content, /會暴擊/);
+  await interact(click(card, '攻擊'));
+  assert.equal(read().profile.expedition.enemyHealth, 2);
+});
 
 test('a legacy fight previews vitality defense and keeps one agility dodge across 05:00', async t => {
   const directory = mkdtempSync(join(tmpdir(), 'duskbell-traveler-defense-'));

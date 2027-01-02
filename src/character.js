@@ -12,13 +12,13 @@ export const departureGearAction = /^build-wear-(battle|travel)-(red-heart|visit
 export const forgeGearAction = /^build-(wear-(?:battle|travel)|toggle-(?:heart|club|spade|diamond))-forge$/;
 const attributeUses = {
   strength: '與敏捷合計提高王陵攻擊傷害。力量達 16 可撬開部分調查機關。',
-  agility: '與力量合計提高王陵攻擊傷害。敏捷達 16 時，每趟可閃避一次。',
+  agility: '提高王陵攻擊傷害。敏捷達 16 時，每趟可閃避一次，也可解開部分調查機關。',
   vitality: '提高進場生命上限與防禦減傷，也能縮短中毒。',
   intellect: '智力達 16 可解讀機關，與感知合計達 24 可看調查提示，也和幸運一起提高麵包回復量。',
   sense: '與智力合計達 24 時，調查可看出一個錯誤選項。',
   charm: '與幸運合計達 28 時，可向守衛打聽通行方法。',
   will: '與體質合計提高進場生命上限，也能縮短恐懼與詛咒。',
-  luck: '與魅力合計達 28 可交涉，也和智力一起提高麵包回復量。'
+  luck: '和魅力合計達 28 可交涉，也提高麵包回復。幸運達 16 時，每趟可趁破綻暴擊一次。'
 };
 const builds = {
   battle: ['strength', 'vitality', 'agility', 'will', 'luck'],
@@ -120,6 +120,7 @@ export function expeditionBonuses(profile, { values: v } = character(profile)) {
     vitality: v.vitality,
     intellect: v.intellect,
     will: v.will,
+    luck: v.luck,
     hint: v.sense + v.intellect >= 24,
     negotiate: v.charm + v.luck >= negotiationThreshold
   };
